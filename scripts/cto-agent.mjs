@@ -16,7 +16,7 @@ const files = execSync('git ls-files', { encoding: 'utf8' })
 
 const important = [
   'src/App.tsx', 'src/components/HeroSection.tsx', 'src/components/ProductOverviewSection.tsx',
-  'src/components/ProblemSection.tsx', 'src/components/WorkspaceAIDemoSection.tsx',
+  'src/components/ProblemSection.tsx', 'src/components/OperatingRhythmSection.tsx', 'src/components/WorkspaceAIDemoSection.tsx',
   'src/components/FounderCalculatorSection.tsx', 'src/components/HerculesProductVideo.tsx',
   'src/components/VideoDemoModal.tsx', 'src/components/PricingSection.tsx',
   'src/components/FaqSection.tsx', 'src/components/AddSlackModal.tsx',

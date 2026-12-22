@@ -9,7 +9,7 @@ interface NavbarProps {
 
 const links = [
   ['#model', 'The model'],
-  ['#capabilities', 'Capabilities'],
+  ['#operating-rhythm', 'First 30 days'],
   ['#calculator', 'Calculator'],
   ['#pricing', 'Pricing'],
   ['#faq', 'FAQ'],

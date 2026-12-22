@@ -8,6 +8,7 @@ import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { ProblemSection } from './components/ProblemSection';
 import { ProductOverviewSection } from './components/ProductOverviewSection';
+import { OperatingRhythmSection } from './components/OperatingRhythmSection';
 import { FounderCalculatorSection, type CalculatorContext } from './components/FounderCalculatorSection';
 import { WorkspaceAIDemoSection } from './components/WorkspaceAIDemoSection';
 import { PricingSection } from './components/PricingSection';
@@ -109,6 +110,7 @@ export default function App() {
           onOpenAddSlackModal={() => openSetupModal()}
           onOpenBookModal={() => setIsBookChroOpen(true)}
         />
+        <OperatingRhythmSection onOpenBookModal={() => setIsBookChroOpen(true)} />
         <WorkspaceAIDemoSection onOpenAddSlackModal={() => openSetupModal()} />
         <FounderCalculatorSection
           currency={currency}

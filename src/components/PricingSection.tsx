@@ -146,8 +146,22 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
           })}
         </div>
 
+        <div className="mt-6 grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 text-xs text-slate-700 shadow-sm lg:grid-cols-4 lg:gap-4">
+          {[
+            'No multi-year lock-in',
+            '30-day notice to pause or switch',
+            'Approval required before tool access',
+            'Written scope confirmed before billing',
+          ].map((item) => (
+            <div key={item} className="flex items-center gap-2 font-semibold">
+              <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>{item}</span>
+            </div>
+          ))}
+        </div>
+
         {/* Feature Comparison Matrix Toggle */}
-        <div className="mt-8 text-center sm:mt-12">
+        <div className="mt-8 text-center sm:mt-10">
           <button
             type="button"
             aria-expanded={showComparison}

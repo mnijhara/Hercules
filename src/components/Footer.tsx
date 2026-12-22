@@ -10,7 +10,7 @@ interface FooterProps {
 const footerLinks = [
   ['#how-it-works', 'How it works'],
   ['#model', 'The model'],
-  ['#capabilities', 'Capabilities'],
+  ['#operating-rhythm', 'First 30 days'],
   ['#workspace-ai', 'See it work'],
   ['#calculator', 'Founder calculator'],
   ['#pricing', 'Pricing'],
