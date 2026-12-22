@@ -196,11 +196,21 @@ async function startServer() {
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.join(moduleDir, 'dist'), { maxAge: '1h', index: 'index.html' }));
+    app.use('/assets', express.static(path.join(moduleDir, 'dist', 'assets'), { maxAge: '1y', immutable: true }));
+    app.use(express.static(path.join(moduleDir, 'dist'), {
+      maxAge: '1h',
+      index: false,
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        }
+      },
+    }));
     app.get('*', (req, res) => {
       if (/\.(jpe?g|png|gif|svg|ico|webp|mp4|webm|js|css|map|json|txt|woff2?)$/i.test(req.path)) {
         return res.status(404).type('text/plain').send('Not found');
       }
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       return res.sendFile(path.join(moduleDir, 'dist', 'index.html'));
     });
   }
