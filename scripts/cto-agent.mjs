@@ -54,25 +54,26 @@ async function askAi(instruction) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${router}/v1/chat/completions`, {
+    const generateUrl = router.endsWith('/generate') ? router : `${router}/generate`;
+    const systemText = `You are the autonomous CTO for Hercules, a Fractional CHRO service amplified by an AI HR workforce. Audit like a demanding founder, senior product leader, QA engineer and conversion-focused website owner. Hercules is NOT a compliance product. Fractional CHRO is the primary category; AI is the execution multiplier.\n\nYou must return ONLY valid JSON matching the requested schema. Never invent APIs, credentials, testimonials, customer logos, pricing facts or integrations. Never expose secrets. Prefer small, high-confidence fixes. Do not rewrite the whole site.`;
+    const response = await fetch(generateUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(process.env.AI_ROUTER_API_KEY ? { Authorization: `Bearer ${process.env.AI_ROUTER_API_KEY}` } : {}),
       },
       body: JSON.stringify({
-        model,
-        temperature: 0.1,
-        messages: [
-          { role: 'system', content: `You are the autonomous CTO for Hercules, a Fractional CHRO service amplified by an AI HR workforce. Audit like a demanding founder, senior product leader, QA engineer and conversion-focused website owner. Hercules is NOT a compliance product. Preserve the existing Exhodos-inspired long-form visual structure. Fractional CHRO is the primary category; AI is the execution multiplier.\n\nYou must return ONLY valid JSON matching the requested schema. Never invent APIs, credentials, testimonials, customer logos, pricing facts or integrations. Never expose secrets. Prefer small, high-confidence fixes. Do not rewrite the whole site.` },
-          { role: 'user', content: instruction },
-        ],
+        prompt: `System: ${systemText}\n\nRequest: ${instruction}`,
       }),
       signal: controller.signal,
     });
     if (!response.ok) throw new Error(`AI router HTTP ${response.status}`);
     const data = await response.json();
-    const text = data?.choices?.[0]?.message?.content;
+    const text =
+      data?.candidates?.[0]?.content?.parts?.[0]?.text ||
+      data?.reply ||
+      data?.text ||
+      data?.choices?.[0]?.message?.content;
     if (!text) throw new Error('AI router returned no content');
     return String(text).replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
   } finally {

@@ -10,7 +10,9 @@ import {
   UserRound,
   RotateCcw,
   Sun,
-  Moon
+  Moon,
+  Copy,
+  Check
 } from 'lucide-react';
 import { track } from '../analytics';
 
@@ -200,6 +202,8 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
   const [lastPrompt, setLastPrompt] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [reply, setReply] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [copiedReply, setCopiedReply] = useState(false);
   const [isFallback, setIsFallback] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -216,6 +220,8 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
     setInput('');
     setError(null);
     setReply(null);
+    setSuggestions([]);
+    setCopiedReply(false);
     setIsFallback(false);
     setReplyChannel(null);
     setIsLoading(true);
@@ -232,6 +238,7 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data?.error || 'Hercules AI is temporarily unavailable.');
       setReply(data?.reply || 'Hercules AI returned no response. Please try again.');
+      setSuggestions(Array.isArray(data?.suggestions) ? data.suggestions.slice(0, 3) : []);
       setIsFallback(Boolean(data?.fallback));
       setReplyChannel(requestChannel);
     } catch (err) {
@@ -241,9 +248,24 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
     }
   };
 
+  const copyReply = async () => {
+    if (!reply) return;
+    try {
+      await navigator.clipboard.writeText(reply);
+      setCopiedReply(true);
+      track('ai_prompt', 'copied_reply');
+      setTimeout(() => setCopiedReply(false), 2000);
+    } catch {
+      setCopiedReply(true);
+      setTimeout(() => setCopiedReply(false), 2000);
+    }
+  };
+
   const resetDemo = () => {
     setLastPrompt(null);
     setReply(null);
+    setSuggestions([]);
+    setCopiedReply(false);
     setIsFallback(false);
     setReplyChannel(null);
     setError(null);
@@ -454,40 +476,68 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
                     >
                       Hercules AI · {channelCopy[replyChannel || channel].label}
                     </span>
-                    {isFallback && (
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-mono font-semibold ${
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isFallback && (
+                        <>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-mono font-semibold ${
+                              isDark
+                                ? 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            }`}
+                          >
+                            Sample response · live AI busy
+                          </span>
+                          {lastPrompt && (
+                            <button
+                              type="button"
+                              onClick={() => void askHercules(lastPrompt)}
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-mono font-semibold transition ${
+                                isDark
+                                  ? 'border border-sky-400/30 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                                  : 'border border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100'
+                              }`}
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              Retry
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void copyReply()}
+                        aria-label="Copy AI reply"
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-mono font-semibold transition ${
                           isDark
-                            ? 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
-                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            ? 'border border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
+                            : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                         }`}
                       >
-                        Sample response · live AI offline
-                      </span>
-                    )}
+                        {copiedReply ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedReply ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
                   </div>
                   <FormattedAiReply content={reply} isDark={isDark} />
                   <div className={`mt-4 flex flex-wrap items-center gap-2 border-t pt-3 ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
                     <span className={`text-[10px] font-mono uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                      Try another:
+                      Follow up:
                     </span>
-                    {starterPrompts
-                      .filter((prompt) => prompt !== lastPrompt)
-                      .slice(0, 2)
-                      .map((prompt) => (
-                        <button
-                          key={prompt}
-                          type="button"
-                          onClick={() => askHercules(prompt)}
-                          className={`rounded-lg px-2.5 py-1 text-left text-[11px] font-medium transition ${
-                            isDark
-                              ? 'border border-slate-700 bg-slate-900 text-sky-300 hover:border-sky-500/50'
-                              : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-300 hover:bg-sky-50/50 hover:text-sky-900'
-                          }`}
-                        >
-                          {prompt}
-                        </button>
-                      ))}
+                    {(suggestions.length > 0 ? suggestions : starterPrompts.filter((prompt) => prompt !== lastPrompt).slice(0, 2)).map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        onClick={() => void askHercules(prompt)}
+                        className={`rounded-lg px-2.5 py-1 text-left text-[11px] font-medium transition ${
+                          isDark
+                            ? 'border border-slate-700 bg-slate-900 text-sky-300 hover:border-sky-500/50'
+                            : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-300 hover:bg-sky-50/50 hover:text-sky-900'
+                        }`}
+                      >
+                        {prompt}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>
