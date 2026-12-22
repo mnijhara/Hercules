@@ -2,31 +2,46 @@ import React, { useState } from 'react';
 import { PRICING_PLANS } from '../data/herculesData';
 import { Check, Zap, MessageSquare, ArrowRight, ChevronDown } from 'lucide-react';
 
-interface PricingSectionProps { onOpenAddSlackModal: () => void; }
-export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackModal }) => {
+interface PricingSectionProps {
+  currency: 'INR' | 'USD';
+  onCurrencyChange: (currency: 'INR' | 'USD') => void;
+  onSelectPlan: (planName: string) => void;
+}
+
+const getPlanCtaLabel = (planId: string) => {
+  if (planId === 'tier-3') return 'Request custom scope';
+  if (planId === 'tier-2') return 'Start with CHRO + AI';
+  return 'Start with Fractional CHRO';
+};
+
+export const PricingSection: React.FC<PricingSectionProps> = ({
+  currency,
+  onCurrencyChange,
+  onSelectPlan,
+}) => {
   const [annualBilling, setAnnualBilling] = useState(true);
-  const [currency, setCurrency] = useState<'INR' | 'USD'>('INR');
   const [showComparison, setShowComparison] = useState(false);
 
   return (
-    <section id="pricing" className="relative border-b border-slate-200 bg-slate-50 py-9 sm:py-14">
+    <section id="pricing" className="relative border-b border-slate-200 bg-slate-50 py-10 sm:py-16">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="mx-auto mb-6 max-w-3xl text-center sm:mb-9">
+        <div className="mx-auto mb-7 max-w-3xl text-center sm:mb-10">
           <div className="mb-2.5 inline-flex items-center gap-2 rounded-full border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] font-mono font-bold text-sky-800">
             <Zap className="h-3.5 w-3.5 text-sky-600" />PRICING
           </div>
           <h2 className="text-3xl font-extrabold leading-[1.08] tracking-tight text-slate-900 sm:text-5xl">
             Senior HR leadership. <br className="hidden sm:inline" />
-            <span className="bg-gradient-to-r from-sky-600 to-blue-600 bg-clip-text text-transparent">AI-powered execution.</span>
+            <span className="text-sky-600">AI-powered execution.</span>
           </h2>
           <p className="mb-5 mt-2.5 text-[15px] font-normal leading-6 text-slate-600 sm:mb-7 sm:text-lg sm:leading-relaxed">
             Every Hercules plan combines Fractional CHRO leadership with an AI HR workforce. Choose the level of support that fits your team today, then scale as you grow.
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
-            <div className="inline-flex items-center rounded-full border border-slate-300 bg-slate-200/80 p-1 shadow-inner">
+            <div className="inline-flex items-center rounded-full border border-slate-300 bg-slate-200/80 p-1 shadow-inner" role="group" aria-label="Billing interval">
               <button
                 type="button"
+                aria-pressed={!annualBilling}
                 onClick={() => setAnnualBilling(false)}
                 className={`rounded-full px-4 py-1.5 text-[11px] font-bold transition-all ${!annualBilling ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-700 hover:text-slate-900'}`}
               >
@@ -34,6 +49,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
               </button>
               <button
                 type="button"
+                aria-pressed={annualBilling}
                 onClick={() => setAnnualBilling(true)}
                 className={`flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[11px] font-bold transition-all ${annualBilling ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-700 hover:text-slate-900'}`}
               >
@@ -42,17 +58,19 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
               </button>
             </div>
 
-            <div className="inline-flex items-center rounded-full border border-slate-300 bg-slate-200/80 p-1 shadow-inner">
+            <div className="inline-flex items-center rounded-full border border-slate-300 bg-slate-200/80 p-1 shadow-inner" role="group" aria-label="Pricing currency">
               <button
                 type="button"
-                onClick={() => setCurrency('INR')}
+                aria-pressed={currency === 'INR'}
+                onClick={() => onCurrencyChange('INR')}
                 className={`rounded-full px-3.5 py-1.5 text-[11px] font-bold transition-all ${currency === 'INR' ? 'bg-sky-600 text-white shadow-sm' : 'text-slate-700 hover:text-slate-900'}`}
               >
                 ₹ INR
               </button>
               <button
                 type="button"
-                onClick={() => setCurrency('USD')}
+                aria-pressed={currency === 'USD'}
+                onClick={() => onCurrencyChange('USD')}
                 className={`rounded-full px-3.5 py-1.5 text-[11px] font-bold transition-all ${currency === 'USD' ? 'bg-sky-600 text-white shadow-sm' : 'text-slate-700 hover:text-slate-900'}`}
               >
                 $ USD
@@ -61,7 +79,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
           </div>
         </div>
 
-        <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-3 lg:gap-5">
+        <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-3 lg:gap-6">
           {PRICING_PLANS.map((plan) => {
             const isUsd = currency === 'USD';
             const price = isUsd
@@ -70,14 +88,14 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
             const isCustomPricing = price === 0;
             const priceDisplay = isCustomPricing
               ? 'Custom'
-              : (isUsd ? `$${price.toLocaleString()}` : `₹${price.toLocaleString('en-IN')}`);
+              : (isUsd ? `$${price.toLocaleString('en-US')}` : `₹${price.toLocaleString('en-IN')}`);
 
             return (
               <div
                 key={plan.id}
-                className={`relative flex flex-col justify-between rounded-2xl p-6 transition-all duration-300 sm:rounded-3xl sm:p-7 ${
+                className={`relative flex h-full flex-col rounded-2xl p-6 transition-all duration-300 sm:rounded-3xl sm:p-7 ${
                   plan.highlighted
-                    ? 'border-2 border-sky-600 bg-white shadow-xl shadow-sky-500/10 lg:-translate-y-1.5'
+                    ? 'border-2 border-sky-600 bg-white shadow-xl shadow-sky-500/10'
                     : 'border border-slate-200 bg-white shadow-sm hover:border-slate-300 hover:shadow-md'
                 }`}
               >
@@ -86,9 +104,9 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
                     {plan.badge || 'Most Popular'}
                   </div>
                 )}
-                <div>
+                <div className="flex flex-1 flex-col">
                   <h3 className="mb-1 text-xl font-extrabold text-slate-900 sm:text-2xl">{plan.name}</h3>
-                  <p className="mb-3.5 min-h-[36px] text-xs leading-5 text-slate-600">{plan.tagline}</p>
+                  <p className="mb-4 min-h-[60px] text-xs leading-5 text-slate-600">{plan.tagline}</p>
                   <div className="mb-5 rounded-xl border border-slate-200/90 bg-slate-50 p-4 sm:rounded-2xl">
                     <div className="flex items-baseline gap-1.5">
                       <span className="font-mono text-3xl font-extrabold text-slate-900 sm:text-4xl">{priceDisplay}</span>
@@ -98,9 +116,9 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
                       {plan.teamSizeLimit}{annualBilling && !isCustomPricing ? ' · billed annually' : ''}
                     </span>
                   </div>
-                  <div className="mb-5 space-y-2.5">
+                  <div className="mb-6 flex-1 space-y-2.5">
                     <span className="block font-mono text-[10px] font-bold uppercase tracking-wider text-sky-800">What you get</span>
-                    <ul className="space-y-2 text-xs text-slate-700">
+                    <ul className="space-y-2.5 text-xs text-slate-700">
                       {plan.features.map((feat, fi) => (
                         <li key={fi} className="flex items-start gap-2.5">
                           <Check className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
@@ -112,15 +130,15 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
                 </div>
                 <button
                   type="button"
-                  onClick={onOpenAddSlackModal}
-                  className={`flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-xs font-extrabold uppercase tracking-wider transition-all ${
+                  onClick={() => onSelectPlan(`${plan.name} (${annualBilling ? 'Annual' : 'Monthly'}, ${currency})`)}
+                  className={`mt-auto flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-xs font-extrabold uppercase tracking-wider transition-all ${
                     plan.highlighted
                       ? 'bg-slate-900 text-white shadow-md hover:bg-slate-800 active:scale-[0.98]'
                       : 'border border-slate-300 bg-slate-100 text-slate-900 hover:bg-slate-200 active:scale-[0.98]'
                   }`}
                 >
                   <MessageSquare className="h-4 w-4 text-sky-500" />
-                  <span>Start with Hercules</span>
+                  <span>{getPlanCtaLabel(plan.id)}</span>
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
@@ -132,6 +150,8 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
         <div className="mt-8 text-center sm:mt-12">
           <button
             type="button"
+            aria-expanded={showComparison}
+            aria-controls="plan-comparison-table"
             onClick={() => setShowComparison(!showComparison)}
             className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-white px-5 py-2.5 text-xs font-bold text-slate-800 shadow-sm transition hover:border-slate-400 hover:bg-slate-50"
           >
@@ -142,9 +162,9 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
 
         {/* Expandable Comparison Table */}
         {showComparison && (
-          <div className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm sm:rounded-3xl sm:mt-8">
+          <div id="plan-comparison-table" className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm sm:mt-8 sm:rounded-3xl">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs sm:text-sm">
+              <table className="w-full min-w-[640px] text-left text-xs sm:text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
                     <th className="p-4 font-bold sm:p-5">Feature Breakdown</th>
@@ -161,9 +181,9 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
                   </tr>
                   <tr>
                     <td className="p-4 sm:p-5">Dedicated Fractional CHRO</td>
-                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Strategic Advisory</td>
-                    <td className="p-4 font-semibold text-sky-800 sm:p-5">Active Leadership Partner</td>
-                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Dedicated Executive Suite</td>
+                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Strategic advisory</td>
+                    <td className="p-4 font-semibold text-sky-800 sm:p-5">Active leadership partner</td>
+                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Dedicated executive capacity</td>
                   </tr>
                   <tr>
                     <td className="p-4 sm:p-5">Founder Strategy Syncs</td>
@@ -172,64 +192,64 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onOpenAddSlackMo
                     <td className="p-4 sm:p-5">On-demand executive access</td>
                   </tr>
                   <tr>
-                    <td className="p-4 sm:p-5">Org Design & Career Bands</td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
+                    <td className="p-4 sm:p-5">Org Design &amp; Career Bands</td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Included</span></td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Included</span></td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Included</span></td>
                   </tr>
                   <tr>
-                    <td className="p-4 sm:p-5">Executive Comp & Equity Benchmarks</td>
-                    <td className="p-4 sm:p-5">Standard</td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
-                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Bespoke 409A & Pool Modeling</td>
+                    <td className="p-4 sm:p-5">Comp &amp; Equity Benchmarks</td>
+                    <td className="p-4 sm:p-5">Standard ranges</td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Role-level benchmarks</span></td>
+                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Bespoke ESOP &amp; comp modeling</td>
                   </tr>
 
                   <tr className="bg-slate-50/50 font-bold text-slate-900">
                     <td colSpan={4} className="px-4 py-2 text-[11px] uppercase tracking-wider text-sky-800 sm:px-5">
-                      Autonomous AI HR Workforce
+                      AI HR Workforce
                     </td>
                   </tr>
                   <tr>
-                    <td className="p-4 sm:p-5">Slack & Teams AI Concierge</td>
+                    <td className="p-4 sm:p-5">Workspace AI (Slack, Meet, WhatsApp, Email)</td>
                     <td className="p-4 sm:p-5">Core workflows</td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
-                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Custom Fine-Tuned Agents</td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Configured workflows</span></td>
+                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Custom workflows &amp; Teams</td>
                   </tr>
                   <tr>
-                    <td className="p-4 sm:p-5">Automated Onboarding Workflows</td>
+                    <td className="p-4 sm:p-5">Onboarding Workflows</td>
                     <td className="p-4 sm:p-5">Templates</td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
-                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Multi-Department Workflows</td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Repeatable checklists</span></td>
+                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Multi-department automation</td>
                   </tr>
                   <tr>
-                    <td className="p-4 sm:p-5">HR Policy & Handbook Drafting</td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
+                    <td className="p-4 sm:p-5">HR Policy &amp; Handbook Drafting</td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Included</span></td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Included</span></td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Included</span></td>
                   </tr>
                   <tr>
-                    <td className="p-4 sm:p-5">HRIS & Payroll Integration</td>
-                    <td className="p-4 sm:p-5">Self-serve</td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
-                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Full API & SSO Integration</td>
+                    <td className="p-4 sm:p-5">HRIS &amp; Payroll Coordination</td>
+                    <td className="p-4 sm:p-5">Self-serve guidance</td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Setup assisted</span></td>
+                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Scoped API &amp; SSO integration</td>
                   </tr>
 
                   <tr className="bg-slate-50/50 font-bold text-slate-900">
                     <td colSpan={4} className="px-4 py-2 text-[11px] uppercase tracking-wider text-sky-800 sm:px-5">
-                      Oversight & Support SLA
+                      Oversight &amp; Support SLA
                     </td>
                   </tr>
                   <tr>
                     <td className="p-4 sm:p-5">Sensitive Issue Escalation</td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
-                    <td className="p-4 text-sky-600 sm:p-5"><Check className="h-4 w-4" /></td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Included</span></td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Included</span></td>
+                    <td className="p-4 sm:p-5"><span className="inline-flex items-center gap-1.5 font-medium text-slate-900"><Check className="h-4 w-4 text-sky-600" /> Included</span></td>
                   </tr>
                   <tr>
-                    <td className="p-4 sm:p-5">SLA Response Window</td>
-                    <td className="p-4 sm:p-5">&lt; 24 hours</td>
-                    <td className="p-4 font-semibold text-sky-800 sm:p-5">&lt; 4 hours priority</td>
-                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Immediate / VIP Escalation</td>
+                    <td className="p-4 sm:p-5">Target Response Window</td>
+                    <td className="p-4 sm:p-5">&lt; 24 business hours</td>
+                    <td className="p-4 font-semibold text-sky-800 sm:p-5">&lt; 4 business hours</td>
+                    <td className="p-4 font-semibold text-slate-900 sm:p-5">Priority escalation SLA</td>
                   </tr>
                 </tbody>
               </table>

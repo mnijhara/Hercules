@@ -21,10 +21,10 @@ interface WorkspaceAIDemoSectionProps {
 type Channel = 'slack' | 'whatsapp' | 'gmeet' | 'email';
 
 const channelCopy: Record<Channel, { label: string; icon: React.ReactNode }> = {
-  slack: { label: 'Example: Slack', icon: <MessageSquare className="h-4 w-4" /> },
-  whatsapp: { label: 'Example: WhatsApp', icon: <Phone className="h-4 w-4" /> },
-  gmeet: { label: 'Example: Google Meet', icon: <Video className="h-4 w-4" /> },
-  email: { label: 'Example: Email', icon: <Mail className="h-4 w-4" /> },
+  slack: { label: 'Slack', icon: <MessageSquare className="h-4 w-4" /> },
+  whatsapp: { label: 'WhatsApp', icon: <Phone className="h-4 w-4" /> },
+  gmeet: { label: 'Google Meet', icon: <Video className="h-4 w-4" /> },
+  email: { label: 'Email', icon: <Mail className="h-4 w-4" /> },
 };
 
 const starterPrompts = [
@@ -38,7 +38,7 @@ const starterPrompts = [
  */
 const renderInlineMarkdown = (text: string, isDark: boolean) => {
   const parts: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const regex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -55,6 +55,12 @@ const renderInlineMarkdown = (text: string, isDark: boolean) => {
         >
           {token.slice(2, -2)}
         </strong>
+      );
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      parts.push(
+        <em key={match.index} className="italic">
+          {token.slice(1, -1)}
+        </em>
       );
     } else if (token.startsWith('`') && token.endsWith('`')) {
       parts.push(
@@ -191,8 +197,10 @@ const FormattedAiReply: React.FC<{ content: string; isDark: boolean }> = ({ cont
 export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ onOpenAddSlackModal }) => {
   const [channel, setChannel] = useState<Channel>('slack');
   const [replyChannel, setReplyChannel] = useState<Channel | null>(null);
+  const [lastPrompt, setLastPrompt] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [reply, setReply] = useState<string | null>(null);
+  const [isFallback, setIsFallback] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
@@ -204,9 +212,11 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
     if (!trimmed || isLoading) return;
     const requestChannel = channel;
     track('ai_prompt', requestChannel);
+    setLastPrompt(trimmed);
     setInput('');
     setError(null);
     setReply(null);
+    setIsFallback(false);
     setReplyChannel(null);
     setIsLoading(true);
 
@@ -222,6 +232,7 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data?.error || 'Hercules AI is temporarily unavailable.');
       setReply(data?.reply || 'Hercules AI returned no response. Please try again.');
+      setIsFallback(Boolean(data?.fallback));
       setReplyChannel(requestChannel);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hercules AI is temporarily unavailable.');
@@ -230,8 +241,17 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
     }
   };
 
+  const resetDemo = () => {
+    setLastPrompt(null);
+    setReply(null);
+    setIsFallback(false);
+    setReplyChannel(null);
+    setError(null);
+    setInput('');
+  };
+
   return (
-    <section id="workspace-ai" className="relative border-b border-slate-200 bg-white py-9 sm:py-14">
+    <section id="workspace-ai" className="relative border-b border-slate-200 bg-white py-10 sm:py-16">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="mx-auto mb-6 max-w-3xl text-center sm:mb-8">
           <div className="mb-2.5 inline-flex items-center gap-2 rounded-full border border-sky-200 bg-sky-50 px-3.5 py-1.5 text-[11px] font-mono font-bold text-sky-800">
@@ -242,8 +262,7 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
             See how Hercules handles an HR task.
           </h2>
           <p className="mt-3 text-[15px] leading-6 text-slate-600 sm:text-lg sm:leading-relaxed">
-            Try a real AI request. The channel buttons below are examples of where your team could work with Hercules;
-            nothing is connected until you request setup.
+            Try a real AI request. Pick an example channel below to preview how your team could work with Hercules — nothing is connected until you request setup.
           </p>
         </div>
 
@@ -257,23 +276,23 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
         >
           {/* Card Header with Brand & Theme Switcher */}
           <div
-            className={`flex items-center justify-between gap-3 border-b px-4 py-3 sm:px-5 ${
+            className={`flex items-center justify-between gap-2 border-b px-3.5 py-3 sm:px-5 ${
               isDark ? 'border-slate-800 bg-slate-950/80' : 'border-slate-100 bg-slate-50/80'
             }`}
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2">
               <div
-                className={`flex h-7 w-7 items-center justify-center rounded-lg ${
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
                   isDark ? 'bg-sky-500/20 text-sky-400' : 'bg-sky-100 text-sky-600'
                 }`}
               >
                 <Bot className="h-4 w-4" />
               </div>
-              <span className={`text-xs font-bold font-mono ${isDark ? 'text-white' : 'text-slate-900'}`}>
+              <span className={`truncate text-xs font-bold font-mono ${isDark ? 'text-white' : 'text-slate-900'}`}>
                 Hercules AI
               </span>
               <span
-                className={`rounded-full px-2 py-0.5 text-[10px] uppercase font-semibold font-mono ${
+                className={`hidden rounded-full px-2 py-0.5 text-[10px] uppercase font-semibold font-mono sm:inline-flex ${
                   isDark ? 'bg-sky-500/20 text-sky-300' : 'bg-sky-100 text-sky-800 border border-sky-200/60'
                 }`}
               >
@@ -281,56 +300,56 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               {/* Theme Toggle Button (Light / Dark) */}
               <div
                 className={`flex items-center rounded-lg p-0.5 text-[10px] font-mono font-bold ${
                   isDark ? 'bg-slate-900 ring-1 ring-white/10' : 'bg-slate-200/70 ring-1 ring-slate-300/60'
                 }`}
+                role="group"
+                aria-label="Demo preview theme"
               >
                 <button
                   type="button"
+                  aria-pressed={!isDark}
                   onClick={() => setTheme('light')}
                   aria-label="Switch to light UI"
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 transition ${
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 whitespace-nowrap transition ${
                     !isDark
                       ? 'bg-white text-slate-900 shadow-sm font-bold'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   <Sun className="h-3 w-3 text-amber-500" />
-                  <span>White UI</span>
+                  <span>Light</span>
                 </button>
                 <button
                   type="button"
+                  aria-pressed={isDark}
                   onClick={() => setTheme('dark')}
                   aria-label="Switch to dark UI"
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 transition ${
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 whitespace-nowrap transition ${
                     isDark
                       ? 'bg-sky-500 text-slate-950 shadow-sm font-bold'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <Moon className="h-3 w-3" />
-                  <span>Dark UI</span>
+                  <span>Dark</span>
                 </button>
               </div>
 
               {/* Reset Demo Button */}
               <button
                 type="button"
-                onClick={() => {
-                  setReply(null);
-                  setReplyChannel(null);
-                  setError(null);
-                  setInput('');
-                }}
+                onClick={resetDemo}
                 className={`rounded-full p-1.5 transition ${
                   isDark
                     ? 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                    : 'text-slate-400 hover:bg-slate-100 hover:text-slate-800'
+                    : 'text-slate-500 hover:bg-slate-200 hover:text-slate-900'
                 }`}
                 aria-label="Reset AI demo"
+                title="Reset conversation"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
               </button>
@@ -339,18 +358,21 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
 
           {/* Channel Selector Bar */}
           <div
-            className={`flex gap-2 overflow-x-auto border-b px-4 py-2.5 sm:px-5 ${
+            className={`flex flex-wrap items-center gap-2 border-b px-3.5 py-2.5 sm:px-5 ${
               isDark ? 'border-slate-800 bg-slate-950/40' : 'border-slate-100 bg-slate-50/40'
             }`}
-            aria-label="Workflow examples"
+            aria-label="Example workspace channels"
           >
+            <span className={`hidden shrink-0 text-[10px] font-mono font-bold uppercase tracking-wider sm:inline ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              Example:
+            </span>
             {(Object.keys(channelCopy) as Channel[]).map((item) => (
               <button
                 key={item}
                 type="button"
                 onClick={() => setChannel(item)}
                 aria-pressed={channel === item}
-                className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${
+                className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition-all sm:px-3.5 ${
                   channel === item
                     ? isDark
                       ? 'bg-sky-500 text-slate-950 shadow-sm'
@@ -368,11 +390,11 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
 
           {/* Chat Canvas Viewport */}
           <div
-            className={`min-h-[200px] p-4 sm:min-h-[240px] sm:p-6 transition-colors ${
+            className={`min-h-[210px] p-4 sm:min-h-[250px] sm:p-6 transition-colors ${
               isDark ? 'bg-slate-900/60' : 'bg-slate-50/50'
             }`}
           >
-            {/* User Founder Header */}
+            {/* User Founder Message */}
             <div className="flex items-start gap-3">
               <div
                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${
@@ -383,13 +405,25 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
               >
                 <UserRound className="h-4 w-4" />
               </div>
-              <div className="flex-1">
+              <div className="min-w-0 flex-1">
                 <div className={`mb-0.5 text-xs font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
                   You · Founder
                 </div>
-                <div className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Try a prompt below, or ask your own question.
-                </div>
+                {lastPrompt ? (
+                  <p
+                    className={`mt-1 inline-block rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed sm:text-sm ${
+                      isDark
+                        ? 'border border-slate-700 bg-slate-800/90 text-slate-100'
+                        : 'border border-slate-200 bg-white text-slate-800 shadow-sm'
+                    }`}
+                  >
+                    {lastPrompt}
+                  </p>
+                ) : (
+                  <div className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Try a starter prompt below, or ask your own HR question.
+                  </div>
+                )}
               </div>
             </div>
 
@@ -406,21 +440,55 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
                   <Bot className="h-4 w-4" />
                 </div>
                 <div
-                  className={`flex-1 rounded-2xl p-4 sm:p-5 shadow-sm transition-colors ${
+                  className={`min-w-0 flex-1 rounded-2xl p-4 sm:p-5 shadow-sm transition-colors ${
                     isDark
                       ? 'border border-slate-800 bg-slate-950/90'
                       : 'border border-sky-100/90 bg-white ring-1 ring-sky-500/10'
                   }`}
                 >
-                  <div
-                    className={`mb-2.5 text-[11px] font-bold font-mono tracking-wide ${
-                      isDark ? 'text-sky-300' : 'text-sky-700'
-                    }`}
-                  >
-                    Hercules AI · {channelCopy[replyChannel || channel].label}
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={`text-[11px] font-bold font-mono tracking-wide ${
+                        isDark ? 'text-sky-300' : 'text-sky-700'
+                      }`}
+                    >
+                      Hercules AI · {channelCopy[replyChannel || channel].label}
+                    </span>
+                    {isFallback && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-mono font-semibold ${
+                          isDark
+                            ? 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        Sample response · live AI offline
+                      </span>
+                    )}
                   </div>
-                  {/* Clean formatted response without raw ### or ** */}
                   <FormattedAiReply content={reply} isDark={isDark} />
+                  <div className={`mt-4 flex flex-wrap items-center gap-2 border-t pt-3 ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                    <span className={`text-[10px] font-mono uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      Try another:
+                    </span>
+                    {starterPrompts
+                      .filter((prompt) => prompt !== lastPrompt)
+                      .slice(0, 2)
+                      .map((prompt) => (
+                        <button
+                          key={prompt}
+                          type="button"
+                          onClick={() => askHercules(prompt)}
+                          className={`rounded-lg px-2.5 py-1 text-left text-[11px] font-medium transition ${
+                            isDark
+                              ? 'border border-slate-700 bg-slate-900 text-sky-300 hover:border-sky-500/50'
+                              : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-300 hover:bg-sky-50/50 hover:text-sky-900'
+                          }`}
+                        >
+                          {prompt}
+                        </button>
+                      ))}
+                  </div>
                 </div>
               </div>
             )}
@@ -428,16 +496,18 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
             {/* Loading Indicator */}
             {isLoading && (
               <div
-                className={`mt-4 flex items-center gap-2 text-xs font-mono ${
-                  isDark ? 'text-sky-400' : 'text-sky-600'
+                className={`mt-4 flex items-center gap-2.5 rounded-2xl border p-3.5 text-xs font-mono ${
+                  isDark
+                    ? 'border-sky-500/20 bg-slate-950/60 text-sky-300'
+                    : 'border-sky-200 bg-white text-sky-700 shadow-sm'
                 }`}
                 role="status"
                 aria-live="polite"
               >
                 <span
-                  className={`h-2 w-2 rounded-full animate-ping ${isDark ? 'bg-sky-400' : 'bg-sky-600'}`}
+                  className={`h-2 w-2 shrink-0 rounded-full animate-ping ${isDark ? 'bg-sky-400' : 'bg-sky-600'}`}
                 />
-                <span>Hercules AI is analyzing and preparing the response…</span>
+                <span>Preparing a structured response for {channelCopy[channel].label}…</span>
               </div>
             )}
 
@@ -445,7 +515,11 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
             {error && (
               <div
                 role="alert"
-                className="mt-4 rounded-xl border border-rose-500/30 bg-rose-950/40 p-3 text-xs text-rose-200"
+                className={`mt-4 rounded-xl border p-3 text-xs ${
+                  isDark
+                    ? 'border-rose-500/40 bg-rose-950/50 text-rose-200'
+                    : 'border-rose-200 bg-rose-50 text-rose-700'
+                }`}
               >
                 {error}
               </div>
@@ -459,9 +533,9 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
                     key={prompt}
                     type="button"
                     onClick={() => askHercules(prompt)}
-                    className={`rounded-xl px-3 py-2 text-left text-[11px] font-medium transition-all ${
+                    className={`rounded-xl px-3.5 py-2 text-left text-xs font-medium transition-all ${
                       isDark
-                        ? 'border border-slate-700/70 bg-slate-800/80 text-sky-300 hover:border-sky-500/50 hover:bg-slate-800'
+                        ? 'border border-slate-700/80 bg-slate-800/80 text-sky-300 hover:border-sky-500/50 hover:bg-slate-800'
                         : 'border border-slate-200 bg-white text-slate-700 shadow-sm hover:border-sky-300 hover:bg-sky-50/50 hover:text-sky-900'
                     }`}
                   >
@@ -488,8 +562,8 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
               disabled={isLoading}
               maxLength={4000}
               aria-label="Ask Hercules AI"
-              placeholder={`Ask Hercules AI with ${channelCopy[channel].label.toLowerCase()}…`}
-              className={`w-full rounded-xl px-4 py-2.5 text-xs transition-all focus:outline-none focus:ring-1 disabled:opacity-60 ${
+              placeholder={`Ask an HR question (${channelCopy[channel].label})…`}
+              className={`w-full rounded-xl px-4 py-2.5 text-xs transition-all focus:outline-none focus:ring-1 disabled:opacity-60 sm:text-sm ${
                 isDark
                   ? 'border border-slate-700 bg-slate-900/90 text-white placeholder-slate-400 focus:border-sky-400 focus:ring-sky-400'
                   : 'border border-slate-200 bg-white text-slate-900 placeholder-slate-400 focus:border-sky-500 focus:ring-sky-500 shadow-inner'
@@ -498,10 +572,14 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
             <button
               type="submit"
               disabled={!input.trim() || isLoading}
-              className="flex shrink-0 items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 transition hover:bg-sky-400 active:scale-95 disabled:opacity-40 shadow-sm"
+              className={`flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold shadow-sm transition active:scale-95 ${
+                isDark
+                  ? 'bg-sky-400 text-slate-950 hover:bg-sky-300 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-400'
+                  : 'bg-sky-600 text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500'
+              }`}
             >
               <Send className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Ask</span>
+              <span>Ask</span>
             </button>
           </form>
 
@@ -517,8 +595,8 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
             <button
               type="button"
               onClick={onOpenAddSlackModal}
-              className={`text-xs font-bold transition ${
-                isDark ? 'text-sky-300 hover:text-white' : 'text-sky-600 hover:text-sky-700'
+              className={`text-left text-xs font-bold transition sm:text-right ${
+                isDark ? 'text-sky-300 hover:text-white' : 'text-sky-700 hover:text-sky-900'
               }`}
             >
               Request workspace setup →

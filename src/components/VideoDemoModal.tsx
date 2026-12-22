@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { X, Sparkles, MessageSquare } from 'lucide-react';
 import { useModalFocus } from './useModalFocus';
 import { HerculesProductVideo } from './HerculesProductVideo';
@@ -10,6 +10,7 @@ interface VideoDemoModalProps {
 }
 
 export const VideoDemoModal: React.FC<VideoDemoModalProps> = ({ isOpen, onClose, onOpenAddSlackModal }) => {
+  const [activeMode, setActiveMode] = useState<'interactive' | 'video'>('interactive');
   const dialogRef = useModalFocus(isOpen, onClose);
   if (!isOpen) return null;
 
@@ -28,11 +29,13 @@ export const VideoDemoModal: React.FC<VideoDemoModalProps> = ({ isOpen, onClose,
           <p className="mt-1.5 max-w-2xl text-sm leading-6 text-slate-400">Fractional CHRO judgement, amplified by an AI HR workforce that keeps the everyday work moving.</p>
         </div>
         <div className="p-3 sm:p-5">
-          <HerculesProductVideo onOpenAddSlackModal={() => { onClose(); onOpenAddSlackModal(); }} />
-          <p className="mt-3 text-center text-xs text-slate-500">
-            Interactive Product Simulation · AI prepares · CHRO decides · approved work gets executed
+          <HerculesProductVideo onModeChange={setActiveMode} />
+          <p className="mt-3 text-center text-xs text-slate-400">
+            {activeMode === 'interactive'
+              ? 'Illustrative walkthrough with fictitious names and figures · AI prepares · CHRO decides · approved work gets executed'
+              : 'Product overview video · switch to Interactive Demo anytime to step through the workflow'}
           </p>
-          <button type="button" onClick={() => { onClose(); onOpenAddSlackModal(); }} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full bg-sky-400 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-sky-300 transition shadow-sm">
+          <button type="button" onClick={() => { onClose(); onOpenAddSlackModal(); }} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full bg-sky-400 px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-sm transition hover:bg-sky-300">
             <MessageSquare className="h-3.5 w-3.5" /> Request workspace setup
           </button>
         </div>

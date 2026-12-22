@@ -99,9 +99,23 @@ async function callAiRouter(system: string, user: string) {
 
 async function startServer() {
   const app = express(); const PORT = Number(process.env.PORT || 3000); await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 }).catch(() => undefined); app.set('trust proxy', TRUST_PROXY); app.disable('x-powered-by');
-  app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin'); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()'); if (process.env.NODE_ENV === 'production') { res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains'); res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; img-src 'self' data: https://images.unsplash.com; media-src 'self' blob: https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'"); } next(); });
+  app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin'); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()'); if (process.env.NODE_ENV === 'production') { res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains'); res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; img-src 'self' data:; media-src 'self' blob: https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'"); } next(); });
   app.use(express.json({ limit: '32kb' })); app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   const getAiClient = () => { const apiKey = process.env.GEMINI_API_KEY; if (!apiKey) return null; try { return new GoogleGenAI({ apiKey }); } catch (err) { console.error('Failed to initialize GoogleGenAI client:', err); return null; } };
+
+  const buildFallbackReply = (message: string) => {
+    const lower = message.toLowerCase();
+    if (lower.includes('candidate') || lower.includes('follow-up') || lower.includes('offer')) {
+      return `### Draft candidate follow-up\n\nHi [Name], thanks again for the conversation about the [Role] position. We're finalizing our next step and would love to confirm whether you're still excited to move forward and any timeline constraints we should keep in mind. Let me know a couple of times that work for a quick check-in this week.\n\n### Next actions\n1. **Confirm timeline:** Check competing offers or notice-period constraints before sending.\n2. **Align compensation range:** Have your Fractional CHRO review any exceptions or equity asks.\n3. **Automate follow-up:** Schedule a polite 72-hour reminder if there is no reply.`;
+    }
+    if (lower.includes('onboarding') || lower.includes('checklist') || lower.includes('workflow')) {
+      return `### Repeatable onboarding workflow\n\n- **Before Day 1:** Confirm signed offer, collect payroll/tax details, provision email & workspace access, assign a buddy.\n- **Day 1:** Share welcome brief, 30-day goals, and book manager + founder intro check-ins.\n- **Day 7 & Day 30:** Automated pulse check to surface blockers early and summarize feedback for the manager.\n\n### Next actions\n1. **Assign owners:** Map each checklist item to IT, hiring manager, and ops.\n2. **Set trigger:** Kick off the workflow automatically once an offer is marked signed.\n3. **CHRO review:** Review role-specific expectations for senior or first-time manager hires.`;
+    }
+    if (lower.includes('deal with first') || lower.includes('week') || lower.includes('priority')) {
+      return `### How to prioritize people issues this week\n\n1. **High-risk or sensitive items first:** Performance exits, conflict between leads, or compensation grievances need immediate human review.\n2. **Revenue- or delivery-blocking hires:** Unblock open offers or stalled interview loops before starting new roles.\n3. **Recurring operational noise:** Batch routine policy, leave, and onboarding questions into repeatable workspace answers.\n\n### Next actions\n1. **List top 3 open issues** with owner, urgency, and downside if delayed 2 weeks.\n2. **Escalate sensitive calls** to your Fractional CHRO with a short written decision brief.\n3. **Delegate repeatable follow-ups** so they don't keep landing on your calendar.`;
+    }
+    return `### Suggested approach\n\n1. **Clarify the situation:** Capture the role, team members involved, timeline, and what outcome you need.\n2. **Separate execution from judgement:** Let AI draft the checklist, message, or summary while sensitive people decisions go to your Fractional CHRO.\n3. **Close the loop:** Confirm owner and next check-in date inside your team workspace.\n\n### Next actions\n1. Share the key constraints (deadline, budget, or policy sensitivity) with your CHRO.\n2. Draft the communication or checklist for review before sending.\n3. Set a follow-up trigger so nothing slips past the week.`;
+  };
 
   app.post('/api/analytics/events', async (req, res) => { if (rateLimited(req, 'analytics', ANALYTICS_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many analytics events' }); const event = cleanText(req.body?.event, 40); const allowed = new Set(['page_view', 'cta_click', 'ai_prompt', 'calculator_interaction', 'demo_interaction']); if (!allowed.has(event)) return res.status(400).json({ error: 'Unsupported analytics event' }); try { await appendJsonl(ANALYTICS_STORE_PATH, { timestamp: new Date().toISOString(), event, label: cleanText(req.body?.label, 120), path: cleanText(req.body?.path, 160).split('?')[0] || '/', session: hash(cleanText(req.body?.sessionId, 120) || `${req.ip}:${req.headers['user-agent'] || ''}`), referrer: safeReferrer(req.body?.referrer), ip: hash(req.ip || 'unknown') }); return res.status(204).end(); } catch (error) { console.error('Analytics storage error:', error); return res.status(204).end(); } });
 
@@ -111,28 +125,29 @@ async function startServer() {
 
   app.post('/api/concierge', async (req, res) => {
     if (rateLimited(req, 'ai', AI_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many AI requests. Please try again shortly.' });
+    const message = cleanText(req.body?.message, 4000);
+    const context = req.body?.context && typeof req.body.context === 'object' ? req.body.context : {};
+    if (!message) return res.status(400).json({ error: 'Message string is required' });
     try {
-      const message = cleanText(req.body?.message, 4000);
-      const context = req.body?.context && typeof req.body.context === 'object' ? req.body.context : {};
-      if (!message) return res.status(400).json({ error: 'Message string is required' });
       const systemPrompt = `You are Hercules, the AI workforce supporting a Fractional CHRO for founders and CEOs. The Fractional CHRO owns judgement, strategy and sensitive decisions; you prepare, execute, follow up and surface what needs human attention. Be practical, concise and founder-friendly. Do not present Hercules as a compliance-only product. When legal or employment-law issues arise, flag that jurisdiction-specific professional advice may be required. End with 3 useful next actions.`;
       const prompt = `Founder context: ${JSON.stringify(context).slice(0, 8000)}\nFounder question: ${message}`;
       try {
         const reply = await callAiRouter(systemPrompt, prompt);
-        return res.json({ reply, suggestions: ['Prepare this for my Fractional CHRO', 'Turn this into an HR workflow', 'Draft the message or document'] });
+        return res.json({ reply, fallback: false, suggestions: ['Prepare this for my Fractional CHRO', 'Turn this into an HR workflow', 'Draft the message or document'] });
       } catch (routerError) {
         console.warn('AI router unavailable, trying direct Gemini fallback:', routerError);
         const ai = getAiClient();
         if (ai) {
           const response = await ai.models.generateContent({ model: 'gemini-2.5-flash', contents: `${systemPrompt}\n\n${prompt}` });
-          return res.json({ reply: response.text || 'Hercules is ready to assist with your HR request.', suggestions: ['Prepare this for my Fractional CHRO', 'Turn this into an HR workflow', 'Draft the message or document'] });
+          return res.json({ reply: response.text || 'Hercules is ready to assist with your HR request.', fallback: false, suggestions: ['Prepare this for my Fractional CHRO', 'Turn this into an HR workflow', 'Draft the message or document'] });
         }
         throw routerError;
       }
     } catch (error) {
       console.error('Hercules AI Error:', error);
       return res.json({
-        reply: `Here is the recommended executive action plan:\n\n1. Triage & Document: Map out the specific people or operational bottleneck, team members involved, and impact on team velocity.\n2. CHRO Decision Brief: Frame the recommended approach with clear tradeoffs, budget considerations, and risks for your Fractional CHRO.\n3. Automated Workspace Execution: Once approved, configure Hercules AI to handle the scheduling, drafting, or follow-ups directly in your team's workspace.\n\nYour Fractional CHRO will review and tailor this for your company during your strategy call.`,
+        reply: buildFallbackReply(message),
+        fallback: true,
         suggestions: ['Prepare this for my Fractional CHRO', 'Turn this into an HR workflow', 'Draft the message or document']
       });
     }

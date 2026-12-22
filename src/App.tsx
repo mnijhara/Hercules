@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { ProblemSection } from './components/ProblemSection';
 import { ProductOverviewSection } from './components/ProductOverviewSection';
-import { FounderCalculatorSection } from './components/FounderCalculatorSection';
+import { FounderCalculatorSection, type CalculatorContext } from './components/FounderCalculatorSection';
 import { WorkspaceAIDemoSection } from './components/WorkspaceAIDemoSection';
 import { PricingSection } from './components/PricingSection';
 import { FaqSection } from './components/FaqSection';
@@ -16,15 +16,28 @@ import { CallbackFormSection } from './components/CallbackFormSection';
 import { VideoDemoModal } from './components/VideoDemoModal';
 import { AddSlackModal } from './components/AddSlackModal';
 import { BookChroModal } from './components/BookChroModal';
+import { LegalInfoModal, type LegalTab } from './components/LegalInfoModal';
 import { Footer } from './components/Footer';
 import { UserRound } from 'lucide-react';
-import AdminDashboard from './AdminDashboard';
 import { track } from './analytics';
+
+const AdminDashboard = React.lazy(() => import('./AdminDashboard'));
 
 export default function App() {
   const [isVideoDemoOpen, setIsVideoDemoOpen] = useState(false);
   const [isAddSlackOpen, setIsAddSlackOpen] = useState(false);
   const [isBookChroOpen, setIsBookChroOpen] = useState(false);
+  const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
+  const [currency, setCurrency] = useState<'INR' | 'USD'>('INR');
+  const [selectedPlan, setSelectedPlan] = useState<string | null>(null);
+  const [calculatorContext, setCalculatorContext] = useState<CalculatorContext | null>(null);
+  const [showFloatingWidget, setShowFloatingWidget] = useState(false);
+
+  const openSetupModal = (options?: { plan?: string; calc?: CalculatorContext }) => {
+    setSelectedPlan(options?.plan ?? null);
+    setCalculatorContext(options?.calc ?? null);
+    setIsAddSlackOpen(true);
+  };
 
   useEffect(() => {
     if (window.location.pathname === '/admin') return;
@@ -45,29 +58,108 @@ export default function App() {
     return () => document.removeEventListener('click', handleClick);
   }, []);
 
-  if (window.location.pathname === '/admin') return <AdminDashboard />;
+  useEffect(() => {
+    if (window.location.pathname === '/admin') return;
+    const hero = document.getElementById('how-it-works');
+    const footer = document.querySelector('footer');
+    if (!hero && !footer) return;
+    let heroVisible = true;
+    let footerVisible = false;
+    const update = () => setShowFloatingWidget(!heroVisible && !footerVisible);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.target === hero) heroVisible = entry.isIntersecting;
+          if (entry.target === footer) footerVisible = entry.isIntersecting;
+        }
+        update();
+      },
+      { threshold: 0.1 }
+    );
+    if (hero) observer.observe(hero);
+    if (footer) observer.observe(footer);
+    return () => observer.disconnect();
+  }, []);
+
+  if (window.location.pathname === '/admin') {
+    return (
+      <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-300">Loading dashboard…</div>}>
+        <AdminDashboard />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-white text-slate-900 antialiased selection:bg-sky-500/20 selection:text-sky-950">
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-full focus:bg-sky-500 focus:px-4 focus:py-2 focus:text-xs focus:font-extrabold focus:text-slate-950 focus:shadow-xl focus:outline-none focus:ring-2 focus:ring-sky-300">
         Skip to main content
       </a>
-      <Navbar onOpenVideoDemo={() => setIsVideoDemoOpen(true)} onOpenAddSlackModal={() => setIsAddSlackOpen(true)} onOpenBookModal={() => setIsBookChroOpen(true)} />
+      <Navbar
+        onOpenVideoDemo={() => setIsVideoDemoOpen(true)}
+        onOpenAddSlackModal={() => openSetupModal()}
+        onOpenBookModal={() => setIsBookChroOpen(true)}
+      />
       <main id="main-content">
-        <HeroSection onOpenVideoDemo={() => setIsVideoDemoOpen(true)} onOpenBookModal={() => setIsBookChroOpen(true)} />
+        <HeroSection
+          onOpenVideoDemo={() => setIsVideoDemoOpen(true)}
+          onOpenBookModal={() => setIsBookChroOpen(true)}
+        />
         <ProblemSection />
-        <ProductOverviewSection onOpenAddSlackModal={() => setIsAddSlackOpen(true)} onOpenBookModal={() => setIsBookChroOpen(true)} />
-        <WorkspaceAIDemoSection onOpenAddSlackModal={() => setIsAddSlackOpen(true)} />
-        <FounderCalculatorSection onOpenAddSlackModal={() => setIsAddSlackOpen(true)} />
-        <PricingSection onOpenAddSlackModal={() => setIsAddSlackOpen(true)} />
+        <ProductOverviewSection
+          onOpenAddSlackModal={() => openSetupModal()}
+          onOpenBookModal={() => setIsBookChroOpen(true)}
+        />
+        <WorkspaceAIDemoSection onOpenAddSlackModal={() => openSetupModal()} />
+        <FounderCalculatorSection
+          currency={currency}
+          onCurrencyChange={setCurrency}
+          onOpenAddSlackModal={(calc) => openSetupModal({ calc })}
+        />
+        <PricingSection
+          currency={currency}
+          onCurrencyChange={setCurrency}
+          onSelectPlan={(plan) => openSetupModal({ plan })}
+        />
         <FaqSection />
         <CallbackFormSection />
       </main>
-      <Footer onOpenAddSlackModal={() => setIsAddSlackOpen(true)} />
-      <button type="button" onClick={() => setIsBookChroOpen(true)} className="fixed bottom-4 right-4 z-30 flex items-center gap-2 rounded-full border border-slate-700 bg-slate-900 p-3 font-bold text-white shadow-2xl shadow-slate-900/30 transition-all hover:scale-105 hover:bg-slate-800 active:scale-95 lg:bottom-6 lg:right-6 lg:p-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]" id="floating-chro-widget" title="Talk to a Fractional CHRO" aria-label="Talk to a Fractional CHRO"><UserRound className="h-5 w-5 text-sky-400" /><span className="hidden text-xs font-extrabold uppercase tracking-wider lg:inline">Talk to a Fractional CHRO</span></button>
-      <VideoDemoModal isOpen={isVideoDemoOpen} onClose={() => setIsVideoDemoOpen(false)} onOpenAddSlackModal={() => { setIsVideoDemoOpen(false); setIsAddSlackOpen(true); }} />
-      <AddSlackModal isOpen={isAddSlackOpen} onClose={() => setIsAddSlackOpen(false)} />
+      <Footer
+        onOpenAddSlackModal={() => openSetupModal()}
+        onOpenLegalModal={(tab) => setLegalTab(tab)}
+      />
+      {showFloatingWidget && (
+        <button
+          type="button"
+          onClick={() => setIsBookChroOpen(true)}
+          className="fixed bottom-6 right-6 z-30 hidden items-center gap-2 rounded-full border border-slate-700 bg-slate-900 px-4 py-3 font-bold text-white shadow-2xl shadow-slate-900/30 transition-all hover:scale-105 hover:bg-slate-800 active:scale-95 lg:flex"
+          id="floating-chro-widget"
+          title="Talk to a Fractional CHRO"
+          aria-label="Talk to a Fractional CHRO"
+        >
+          <UserRound className="h-5 w-5 text-sky-400" />
+          <span className="text-xs font-extrabold uppercase tracking-wider">Talk to a Fractional CHRO</span>
+        </button>
+      )}
+      <VideoDemoModal
+        isOpen={isVideoDemoOpen}
+        onClose={() => setIsVideoDemoOpen(false)}
+        onOpenAddSlackModal={() => {
+          setIsVideoDemoOpen(false);
+          openSetupModal();
+        }}
+      />
+      <AddSlackModal
+        isOpen={isAddSlackOpen}
+        onClose={() => setIsAddSlackOpen(false)}
+        selectedPlan={selectedPlan}
+        calculatorContext={calculatorContext}
+      />
       <BookChroModal isOpen={isBookChroOpen} onClose={() => setIsBookChroOpen(false)} />
+      <LegalInfoModal
+        activeTab={legalTab}
+        onChangeTab={(tab) => setLegalTab(tab)}
+        onClose={() => setLegalTab(null)}
+      />
     </div>
   );
 }

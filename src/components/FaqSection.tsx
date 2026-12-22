@@ -12,8 +12,8 @@ const faqs: FaqItem[] = [
     answer: 'A full-time in-house HR manager in India typically costs ₹12L–₹25L+ annually and excels at administrative tasks, but often lacks the strategic executive judgement needed for org design, executive compensation, and compliance strategy. Hercules pairs you with an experienced Fractional CHRO for senior decision-making, backed by an autonomous AI HR workforce that executes your everyday documentation, candidate follow-ups, and onboarding in Slack at a fraction of the cost.'
   },
   {
-    question: 'How does Hercules work with tools we already use (Slack, Google Workspace, Gusto, Rippling, Deel)?',
-    answer: 'Hercules meets your team where work already happens. Our AI operates directly inside your team’s Slack or Teams channels and integrates with leading HRIS and payroll tools (Gusto, Rippling, Deel, and Google Workspace). You don’t need to force your team to learn another complex HR portal.'
+    question: 'How does Hercules work with tools we already use (Slack, Google Workspace, Keka, RazorpayX, Gusto, Rippling, Deel)?',
+    answer: 'Hercules meets your team where work already happens. We configure workflows around the tools you already use — Slack, WhatsApp, Google Meet, email, and Microsoft Teams on request — alongside payroll and HRIS tools such as Keka, RazorpayX, Gusto, Rippling, and Deel. You don’t need to force your team to learn another HR portal.'
   },
   {
     question: 'What happens when we face a sensitive employee, performance, or legal situation?',
@@ -21,7 +21,7 @@ const faqs: FaqItem[] = [
   },
   {
     question: 'How quickly can our Fractional CHRO start working with us?',
-    answer: 'Our onboarding takes under 48 hours. After our initial strategy discovery call, your Fractional CHRO is introduced in your dedicated Slack channel, your workspace AI integrations are configured, and we begin auditing your immediate people priorities.'
+    answer: 'Target onboarding takes under 48 hours. After our initial strategy discovery call, your Fractional CHRO is introduced in your dedicated Slack channel, your workspace AI integrations are confirmed, and we begin prioritizing your immediate people needs.'
   },
   {
     question: 'Can we change plans or pause as our team size fluctuates?',
@@ -29,7 +29,7 @@ const faqs: FaqItem[] = [
   },
   {
     question: 'How is employee privacy and company confidential data protected?',
-    answer: 'We adhere to enterprise-grade data privacy standards. Your company’s internal discussions, candidate resumes, and employee records are strictly isolated and never used to train public foundation models. Access is protected with end-to-end encryption and strict role-based permissions.'
+    answer: 'We follow strict data-isolation practices. Your internal discussions, candidate resumes, and employee records are kept separate per organization and are not used to train public foundation models. See the Privacy & Data Security summary in the footer for details.'
   }
 ];
 
@@ -59,9 +59,11 @@ export const FaqSection: React.FC = () => {
         <div className="space-y-3">
           {faqs.map((faq, index) => {
             const isOpen = openIndex === index;
+            const buttonId = `faq-trigger-${index}`;
+            const panelId = `faq-panel-${index}`;
             return (
               <div
-                key={index}
+                key={faq.question}
                 className={`overflow-hidden rounded-2xl border transition-all duration-200 ${
                   isOpen
                     ? 'border-sky-300 bg-sky-50/30 shadow-sm'
@@ -69,10 +71,12 @@ export const FaqSection: React.FC = () => {
                 }`}
               >
                 <button
+                  id={buttonId}
                   type="button"
                   onClick={() => toggleFaq(index)}
                   aria-expanded={isOpen}
-                  className="flex w-full items-center justify-between p-5 text-left transition sm:p-6"
+                  aria-controls={panelId}
+                  className="flex w-full items-center justify-between gap-4 p-5 text-left transition sm:p-6"
                 >
                   <span className="text-base font-bold text-slate-900 sm:text-lg">
                     {faq.question}
@@ -85,7 +89,12 @@ export const FaqSection: React.FC = () => {
                 </button>
 
                 {isOpen && (
-                  <div className="border-t border-sky-100 px-5 pb-5 pt-3 sm:px-6 sm:pb-6">
+                  <div
+                    id={panelId}
+                    role="region"
+                    aria-labelledby={buttonId}
+                    className="border-t border-sky-100 px-5 pb-5 pt-3 sm:px-6 sm:pb-6"
+                  >
                     <p className="text-sm leading-relaxed text-slate-600 sm:text-base">
                       {faq.answer}
                     </p>

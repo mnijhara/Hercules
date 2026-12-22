@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0f172a" />
+    <meta name="theme-color" content="#ffffff" />
     <title>Hercules — Your Fractional CHRO, Amplified by AI</title>
     <meta name="description" content="Hercules gives growing companies a Fractional CHRO backed by an AI HR workforce for HR execution, manager support, hiring workflows and people operations." />
     <link rel="canonical" href="https://herculeshr.online/" />
@@ -28,8 +28,58 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&display=swap" rel="stylesheet" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "name": "Hercules HR",
+            "url": "https://herculeshr.online/",
+            "logo": "https://herculeshr.online/og-image.jpg",
+            "description": "Fractional CHRO leadership backed by an AI HR workforce for hiring, people operations, manager support, and follow-through."
+          },
+          {
+            "@type": "Service",
+            "name": "Fractional CHRO + AI HR Workforce",
+            "provider": { "@type": "Organization", "name": "Hercules HR" },
+            "serviceType": "Fractional CHRO and HR Operations",
+            "areaServed": "Global"
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "How is Hercules different from hiring a full-time in-house HR manager?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Hercules pairs you with an experienced Fractional CHRO for senior decision-making, backed by an AI HR workforce that prepares everyday documentation, candidate follow-ups, and onboarding workflows at a fraction of the cost of a full-time executive hire."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How quickly can our Fractional CHRO start working with us?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Target onboarding takes under 48 hours after the initial strategy discovery call."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can we change plans or pause as our team size fluctuates?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. You can adjust tiers as your headcount scales or pause during hiring slowdowns with 30 days notice."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
-  <body class="bg-slate-50 text-slate-900 antialiased selection:bg-sky-500/20 selection:text-sky-950 overflow-x-hidden">
+  <body class="bg-white text-slate-900 antialiased selection:bg-sky-500/20 selection:text-sky-950 overflow-x-hidden">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

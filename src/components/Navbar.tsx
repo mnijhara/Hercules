@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Menu, X, Play } from 'lucide-react';
 
 interface NavbarProps {
@@ -18,6 +18,15 @@ const links = [
 export const Navbar: React.FC<NavbarProps> = ({ onOpenVideoDemo, onOpenAddSlackModal, onOpenBookModal }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const closeMobileMenu = () => setMobileMenuOpen(false);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   return (
     <header className="fixed left-0 right-0 top-0 z-40 border-b border-slate-200/80 bg-white/95 shadow-sm backdrop-blur-md">
@@ -55,14 +64,14 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenVideoDemo, onOpenAddSlackM
       </div>
 
       {mobileMenuOpen && (
-        <div id="mobile-navigation" className="space-y-2 border-b border-slate-200 bg-white px-4 pb-4 pt-2 lg:hidden" role="navigation" aria-label="Mobile navigation">
+        <nav id="mobile-navigation" className="space-y-2 border-b border-slate-200 bg-white px-4 pb-4 pt-2 lg:hidden" aria-label="Mobile navigation">
           {links.map(([href, label]) => <a key={href} href={href} onClick={closeMobileMenu} className="block rounded-xl px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900">{label}</a>)}
           <div className="grid gap-2 pt-1">
             <button type="button" onClick={() => { closeMobileMenu(); onOpenVideoDemo(); }} className="flex w-full items-center justify-center gap-2 rounded-full border border-slate-200 bg-slate-100 py-3 text-xs font-semibold text-slate-800"><Play className="h-3.5 w-3.5 fill-sky-600 text-sky-600" /> Watch demo</button>
             {onOpenBookModal && <button type="button" onClick={() => { closeMobileMenu(); onOpenBookModal(); }} className="w-full rounded-full border border-sky-200 bg-sky-50 py-3 text-xs font-bold text-sky-900">Talk to a CHRO</button>}
             <button type="button" onClick={() => { closeMobileMenu(); onOpenAddSlackModal(); }} className="w-full rounded-full bg-slate-900 py-3 text-xs font-bold text-white">Get started with Hercules</button>
           </div>
-        </div>
+        </nav>
       )}
     </header>
   );
