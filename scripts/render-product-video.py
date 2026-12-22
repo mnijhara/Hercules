@@ -1,7 +1,7 @@
 from PIL import Image, ImageDraw, ImageFont
 import math, os, subprocess
 
-W, H, FPS, DURATION = 1280, 720, 30, 12
+W, H, FPS, DURATION = 1280, 720, 30, 24
 FRAMES = 'product-video-frames'
 os.makedirs(FRAMES, exist_ok=True)
 font = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
@@ -31,11 +31,12 @@ def wrap(draw, text, fnt, width):
     if line: lines.append(line)
     return lines
 
+SCENE_LEN = DURATION / len(scenes)
 for frame in range(FPS * DURATION):
     t = frame / FPS
-    scene_index = min(5, int(t // 2))
-    local = t - scene_index * 2
-    fade = min(1.0, local / 0.35, (2 - local) / 0.35)
+    scene_index = min(len(scenes) - 1, int(t // SCENE_LEN))
+    local = t - scene_index * SCENE_LEN
+    fade = min(1.0, local / 0.45, (SCENE_LEN - local) / 0.45)
     image = Image.new('RGB', (W, H), '#07101c')
     draw = ImageDraw.Draw(image)
     glow_x = int(900 + 80 * math.sin(t * 0.7))

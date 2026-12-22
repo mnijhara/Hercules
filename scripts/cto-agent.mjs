@@ -16,10 +16,11 @@ const files = execSync('git ls-files', { encoding: 'utf8' })
 
 const important = [
   'src/App.tsx', 'src/components/HeroSection.tsx', 'src/components/ProductOverviewSection.tsx',
-  'src/components/ProblemSection.tsx', 'src/components/FeaturesPillarsSection.tsx',
-  'src/components/HumanHandoverSection.tsx', 'src/components/HrAuditSection.tsx',
-  'src/components/WorkspaceAIDemoSection.tsx', 'src/components/VoiceScreenSection.tsx',
-  'src/components/ComplianceSection.tsx', 'src/components/PricingSection.tsx',
+  'src/components/ProblemSection.tsx', 'src/components/WorkspaceAIDemoSection.tsx',
+  'src/components/FounderCalculatorSection.tsx', 'src/components/HerculesProductVideo.tsx',
+  'src/components/VideoDemoModal.tsx', 'src/components/PricingSection.tsx',
+  'src/components/FaqSection.tsx', 'src/components/AddSlackModal.tsx',
+  'src/components/BookChroModal.tsx', 'src/components/LegalInfoModal.tsx',
   'src/components/CallbackFormSection.tsx', 'src/components/Navbar.tsx', 'src/components/Footer.tsx',
   'src/data/herculesData.ts', 'server.ts', 'package.json', 'index.html'
 ];
