@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
+import { createAdminLoginGuard, passwordMatches } from './admin-login-guard.ts';
 
 dotenv.config();
 
@@ -26,6 +27,7 @@ const LEAD_REQUESTS_PER_WINDOW = 10;
 const ANALYTICS_REQUESTS_PER_WINDOW = 120;
 const MAX_RATE_BUCKETS = 5_000;
 const rateBuckets = new Map<string, { startedAt: number; count: number }>();
+const adminLoginGuard = createAdminLoginGuard();
 
 function clientKey(req: express.Request, bucket: string) { return `${bucket}:${req.ip || 'unknown'}`; }
 function pruneRateBuckets(now: number) { if (rateBuckets.size <= MAX_RATE_BUCKETS) return; for (const [key, bucket] of rateBuckets) if (now - bucket.startedAt >= RATE_WINDOW_MS) rateBuckets.delete(key); }
@@ -37,7 +39,7 @@ async function appendJsonl(filePath: string, value: Record<string, unknown>) { a
 async function readJsonl<T>(filePath: string, maxLines = 20000): Promise<T[]> { try { const raw = await fs.readFile(filePath, 'utf8'); return raw.split('\n').filter(Boolean).slice(-maxLines).flatMap((line) => { try { return [JSON.parse(line) as T]; } catch { return []; } }); } catch { return []; } }
 
 function signAdminSession(timestamp: string) { return crypto.createHmac('sha256', ADMIN_SESSION_SECRET || '').update(timestamp).digest('hex'); }
-function adminSessionValid(req: express.Request) { if (!ADMIN_PASSWORD || !ADMIN_SESSION_SECRET) return false; const raw = req.headers.cookie?.split(';').map((item) => item.trim()).find((item) => item.startsWith('hercules_admin='))?.slice('hercules_admin='.length); if (!raw) return false; const [timestamp, signature] = raw.split('.'); if (!timestamp || !signature || Date.now() - Number(timestamp) > 8 * 60 * 60 * 1000) return false; const expected = signAdminSession(timestamp); try { return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected)); } catch { return false; } }
+function adminSessionValid(req: express.Request) { if (!ADMIN_PASSWORD || !ADMIN_SESSION_SECRET) return false; const raw = req.headers.cookie?.split(';').map((item) => item.trim()).find((item) => item.startsWith('hercules_admin='))?.slice('hercules_admin='.length); if (!raw) return false; const [timestamp, signature] = raw.split('.'); const issuedAt = Number(timestamp); if (!timestamp || !signature || !Number.isFinite(issuedAt) || issuedAt > Date.now() || Date.now() - issuedAt > 8 * 60 * 60 * 1000) return false; const expected = signAdminSession(timestamp); try { return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected)); } catch { return false; } }
 function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) { if (!adminSessionValid(req)) return res.status(401).json({ error: ADMIN_PASSWORD ? 'Admin authentication required' : 'Admin access is not configured' }); next(); }
 
 async function storeLeadLocal(lead: Record<string, string>) { await appendJsonl(LEAD_STORE_PATH, { id: crypto.randomUUID(), receivedAt: new Date().toISOString(), ...lead }); }
@@ -131,8 +133,28 @@ async function startServer() {
 
   app.post('/api/analytics/events', async (req, res) => { if (rateLimited(req, 'analytics', ANALYTICS_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many analytics events' }); const event = cleanText(req.body?.event, 40); const allowed = new Set(['page_view', 'cta_click', 'ai_prompt', 'calculator_interaction', 'demo_interaction']); if (!allowed.has(event)) return res.status(400).json({ error: 'Unsupported analytics event' }); try { await appendJsonl(ANALYTICS_STORE_PATH, { timestamp: new Date().toISOString(), event, label: cleanText(req.body?.label, 120), path: cleanText(req.body?.path, 160).split('?')[0] || '/', session: hash(cleanText(req.body?.sessionId, 120) || `${req.ip}:${req.headers['user-agent'] || ''}`), referrer: safeReferrer(req.body?.referrer), ip: hash(req.ip || 'unknown') }); return res.status(204).end(); } catch (error) { console.error('Analytics storage error:', error); return res.status(204).end(); } });
 
-  app.post('/api/admin/login', (req, res) => { if (!ADMIN_PASSWORD || !ADMIN_SESSION_SECRET) return res.status(503).json({ error: 'Admin access is not configured. Set ADMIN_PASSWORD and ADMIN_SESSION_SECRET in the production environment.' }); const supplied = cleanText(req.body?.password, 200); const a = Buffer.from(supplied); const b = Buffer.from(ADMIN_PASSWORD); if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'Incorrect admin password' }); const timestamp = String(Date.now()); const value = `${timestamp}.${signAdminSession(timestamp)}`; res.setHeader('Set-Cookie', `hercules_admin=${value}; Max-Age=28800; Path=/; HttpOnly; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`); return res.json({ ok: true }); });
-  app.post('/api/admin/logout', (_req, res) => { res.setHeader('Set-Cookie', 'hercules_admin=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax'); res.status(204).end(); });
+  app.post('/api/admin/login', (req, res) => {
+    if (!ADMIN_PASSWORD || !ADMIN_SESSION_SECRET) return res.status(503).json({ error: 'Admin access is not configured. Set ADMIN_PASSWORD and ADMIN_SESSION_SECRET in the production environment.' });
+    // req.ip honours the TRUST_PROXY setting above, so X-Forwarded-For is
+    // only believed when a trusted reverse proxy supplies it.
+    const clientKey = req.ip || 'unknown';
+    const retryAfter = adminLoginGuard.retryAfterSeconds(clientKey);
+    if (retryAfter > 0) {
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(429).json({ error: 'Too many failed sign-in attempts. Please try again later.' });
+    }
+    const supplied = cleanText(req.body?.password, 200);
+    if (!passwordMatches(supplied, ADMIN_PASSWORD)) {
+      adminLoginGuard.recordFailure(clientKey);
+      return res.status(401).json({ error: 'Incorrect admin password' });
+    }
+    adminLoginGuard.clear(clientKey);
+    const timestamp = String(Date.now());
+    const value = `${timestamp}.${signAdminSession(timestamp)}`;
+    res.setHeader('Set-Cookie', `hercules_admin=${value}; Max-Age=28800; Path=/; HttpOnly; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
+    return res.json({ ok: true });
+  });
+  app.post('/api/admin/logout', (_req, res) => { res.setHeader('Set-Cookie', `hercules_admin=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`); res.status(204).end(); });
   app.get('/api/admin/overview', requireAdmin, async (_req, res) => { const [events, leads] = await Promise.all([readJsonl<any>(ANALYTICS_STORE_PATH), readJsonl<any>(LEAD_STORE_PATH)]); const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000; const recentEvents = events.filter((item) => Date.parse(item.timestamp) >= cutoff); const visits = recentEvents.filter((item) => item.event === 'page_view'); const unique = new Set(visits.map((item) => item.session)); const clicks = recentEvents.filter((item) => item.event === 'cta_click'); const ai = recentEvents.filter((item) => item.event === 'ai_prompt'); const calc = recentEvents.filter((item) => item.event === 'calculator_interaction'); const demo = recentEvents.filter((item) => item.event === 'demo_interaction'); const recentLeads = leads.filter((item) => Date.parse(item.receivedAt) >= cutoff).sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt)).slice(0, 100); const pageCounts = new Map<string, number>(); visits.forEach((item) => pageCounts.set(item.path, (pageCounts.get(item.path) || 0) + 1)); const actionCounts = new Map<string, number>(); clicks.forEach((item) => { const label = item.label || 'Untitled action'; actionCounts.set(label, (actionCounts.get(label) || 0) + 1); }); return res.json({ configured: Boolean(ADMIN_PASSWORD), metrics: { visits: visits.length, uniqueVisitors: unique.size, ctaClicks: clicks.length, aiRequests: ai.length, calculatorInteractions: calc.length, demoInteractions: demo.length, leads: recentLeads.length }, topPages: [...pageCounts.entries()].map(([path, count]) => ({ path, visits: count })).sort((a, b) => b.visits - a.visits).slice(0, 8), topActions: [...actionCounts.entries()].map(([label, count]) => ({ label, clicks: count })).sort((a, b) => b.clicks - a.clicks).slice(0, 10), leads: recentLeads }); });
 
   app.post('/api/concierge', async (req, res) => {
