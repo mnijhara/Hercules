@@ -36,8 +36,9 @@ npm run build  # vite build + esbuild server bundle into dist/
 npm start      # node dist/server.js (production mode)
 ```
 
-CI (`.github/workflows/ci.yml`) runs typecheck, tests and the production
-build on every push/PR to `main`.
+CI (`.github/workflows/ci.yml`) runs typecheck and the production build on
+every push/PR to `main`; run `npm test` locally (adding it to CI is a
+pending one-line workflow change).
 
 ## Configuration
 
