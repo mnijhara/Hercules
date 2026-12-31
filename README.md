@@ -13,8 +13,9 @@ Production site: <https://herculeshr.online/>
 - Express 4 (`server.ts`) serving the built site and the JSON API
 - AI concierge via a shared Cloudflare AI router, with optional direct
   Gemini fallback and a deterministic offline fallback reply
-- Lead capture to an optional webhook, with a private local JSONL inbox
-  fallback under `data/` (git-ignored, mode-restricted)
+- Lead capture always records to a private local JSONL inbox under
+  `data/` (git-ignored, mode-restricted; this feeds `/admin`), with an
+  optional webhook as an additional delivery channel
 - First-party analytics events stored locally; IPs/session ids are hashed
 
 ## Run locally
@@ -36,9 +37,8 @@ npm run build  # vite build + esbuild server bundle into dist/
 npm start      # node dist/server.js (production mode)
 ```
 
-CI (`.github/workflows/ci.yml`) runs typecheck and the production build on
-every push/PR to `main`; run `npm test` locally (adding it to CI is a
-pending one-line workflow change).
+CI (`.github/workflows/ci.yml`) runs typecheck, `npm test` and the
+production build on every push/PR to `main`.
 
 ## Configuration
 
@@ -54,7 +54,10 @@ full list. The important ones:
 | `GEMINI_API_KEY` | Optional direct Gemini fallback. |
 | `LEAD_WEBHOOK_URL` | Optional external lead destination; local inbox is the fallback. |
 | `ANALYTICS_HASH_SALT` | Salt for hashed analytics identifiers. |
-| `PORT` | Listen port (default `3000`). |
+| `PORT` | Listen port (default `3000`; invalid values fall back to `3000` instead of crashing startup). |
+| `DATA_DIR` | Optional persistent folder for the leads/analytics JSONL inbox (default `data/` under the app root). Relative values resolve against the app root. |
+
+The server resolves `dist/`, `data/` and `.env` from its own file location, not the launch directory, so `node dist/server.js` works from any cwd (hosts differ). It shuts down gracefully on SIGTERM/SIGINT, letting in-flight requests finish.
 
 Never commit real values. `.env*` is git-ignored except `.env.example`.
 
@@ -62,9 +65,9 @@ Never commit real values. `.env*` is git-ignored except `.env.example`.
 
 | Route | Notes |
 | --- | --- |
-| `GET /api/health` | AI router / fallback / lead-capture / admin status. |
+| `GET /api/health` | AI router / fallback / lead-capture / admin status. Always HTTP 200 while the app serves: an AI outage reports `status: "degraded"` (site, leads and the deterministic concierge fallback keep working), never 503. |
 | `POST /api/concierge` | AI HR assistant. Rate-limited per IP. |
-| `POST /api/leads` | Lead capture. Rate-limited per IP. |
+| `POST /api/leads` | Lead capture. Rate-limited per IP, plus a honeypot field and a minimum fill-time trap checked server-side (filled honeypot = fake success, nothing stored; too-fast submit = recoverable retry message). Submissions are idempotent: an identical lead retried within 10 minutes returns the original delivery (`duplicate: true`) without a second inbox entry or webhook, and the website forms give up after 15s with a safe-retry message instead of spinning forever. If spam still gets through, add a server-verified challenge such as Cloudflare Turnstile (needs site/secret keys and CSP allowances for challenges.cloudflare.com). |
 | `POST /api/analytics/events` | First-party analytics. Rate-limited per IP. |
 | `POST /api/admin/login` | Admin sign-in. Failed attempts are throttled per IP (5 failures / 15 min → HTTP 429 with `Retry-After`); a successful sign-in clears the counter. |
 | `POST /api/admin/logout` | Clears the admin session cookie. |
@@ -95,3 +98,9 @@ On the host (e.g. Hostinger's Node.js application mode) confirm:
 
 > Known open item: production deployment at herculeshr.online is not yet
 > verified serving this app — see the open deployment issue in this repo.
+>
+> If the host is ever pointed at the built `dist/` folder as a plain
+> Apache document root instead of the Node app, `dist/.htaccess`
+> (from `public/.htaccess`) serves the marketing site with SPA fallback
+> and blocks the server bundle; lead capture, the AI concierge and
+> `/admin` data still require the Node app.

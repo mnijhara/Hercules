@@ -9,7 +9,7 @@ function sessionId() {
 }
 
 export function track(event: 'page_view' | 'cta_click' | 'ai_prompt' | 'calculator_interaction' | 'demo_interaction', label?: string) {
-  if (window.location.pathname === '/admin') return;
+  if (window.location.pathname.replace(/\/+$/, '') === '/admin') return;
   const payload = {
     event,
     label: label?.trim().slice(0, 120) || '',

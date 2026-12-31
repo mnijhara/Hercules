@@ -3,22 +3,31 @@ import path from 'path';
 import { promises as fs, existsSync } from 'fs';
 import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
+import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import { createAdminLoginGuard, passwordMatches } from './admin-login-guard.ts';
+import { capReply, checkLeadSpamSignals, cleanSingleLine, createProbeCache, createRateLimiter, createLeadSubmissionGate, isAllowedApiOrigin, leadDedupeKey, isPrivatePath, parsePort, parseTimeoutMs, resolveAppRoot, resolveStaticDir, isValidLeadEmail, resolveHealth, resolveSpaRoute, sanitizeAnalyticsPath, sanitizeConciergeContext, extractAiReplyText, readTextCapped } from './http-guards.ts';
 
-dotenv.config();
-
-const moduleDir = process.cwd();
+// Resolve everything from this file's location, never process.cwd(): a
+// host that launches `node dist/server.js` from another directory used to
+// get 404s for / and /admin and leads written under that cwd (see
+// http-guards.resolveAppRoot). .env likewise loads from the app root.
+const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+const APP_ROOT = resolveAppRoot(moduleDir, existsSync);
+const STATIC_DIR = resolveStaticDir(APP_ROOT, moduleDir, existsSync);
+dotenv.config({ path: path.join(APP_ROOT, '.env'), quiet: true });
 const AI_ROUTER_BASE_URL = (process.env.AI_ROUTER_BASE_URL || 'https://getjobready-ai-proxy.mnijhara.workers.dev').replace(/\/$/, '');
 const AI_ROUTER_MODEL = process.env.AI_ROUTER_MODEL || 'gemini-2.5-flash';
-const AI_ROUTER_TIMEOUT_MS = Number(process.env.AI_ROUTER_TIMEOUT_MS || 12000);
+const AI_ROUTER_TIMEOUT_MS = parseTimeoutMs(process.env.AI_ROUTER_TIMEOUT_MS);
 const LEAD_WEBHOOK_URL = process.env.LEAD_WEBHOOK_URL;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const ADMIN_SESSION_SECRET = process.env.ADMIN_SESSION_SECRET || ADMIN_PASSWORD;
 const TRUST_PROXY = process.env.TRUST_PROXY === 'true';
 const ANALYTICS_SALT = process.env.ANALYTICS_HASH_SALT || 'hercules-analytics-v1';
-const DATA_DIR = path.join(moduleDir, 'data');
+// DATA_DIR may point at a persistent volume outside the app folder;
+// relative values resolve against the app root, not the launch cwd.
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(APP_ROOT, process.env.DATA_DIR) : path.join(APP_ROOT, 'data');
 const LEAD_STORE_PATH = path.join(DATA_DIR, 'leads.jsonl');
 const ANALYTICS_STORE_PATH = path.join(DATA_DIR, 'analytics.jsonl');
 const RATE_WINDOW_MS = 60_000;
@@ -26,12 +35,28 @@ const AI_REQUESTS_PER_WINDOW = 30;
 const LEAD_REQUESTS_PER_WINDOW = 10;
 const ANALYTICS_REQUESTS_PER_WINDOW = 120;
 const MAX_RATE_BUCKETS = 5_000;
-const rateBuckets = new Map<string, { startedAt: number; count: number }>();
+// Bounded limiter: distinct-IP floods cannot grow this without limit.
+const rateLimiter = createRateLimiter(RATE_WINDOW_MS, MAX_RATE_BUCKETS);
 const adminLoginGuard = createAdminLoginGuard();
+// Identical lead re-submitted within 10 minutes (client-deadline retry,
+// lost response) returns the original delivery instead of a duplicate
+// inbox entry + second webhook; the gate also covers identical
+// submissions still in flight at the same time. Keyed by a hash, so no
+// lead PII is held.
+const leadGate = createLeadSubmissionGate();
+// Health is unauthenticated and polled by monitors: cache the AI-router
+// probe for 30s (sharing one in-flight call) so health hits cannot each
+// trigger an outbound request.
+const probeAiRouter = createProbeCache(30_000, async (): Promise<string> => {
+  try {
+    const response = await fetch(`${AI_ROUTER_BASE_URL}/health`, { headers: { ...(process.env.AI_ROUTER_API_KEY ? { Authorization: `Bearer ${process.env.AI_ROUTER_API_KEY}` } : {}) }, signal: AbortSignal.timeout(5000) });
+    return response.ok ? 'ok' : `http_${response.status}`;
+  } catch {
+    return 'unreachable';
+  }
+});
 
-function clientKey(req: express.Request, bucket: string) { return `${bucket}:${req.ip || 'unknown'}`; }
-function pruneRateBuckets(now: number) { if (rateBuckets.size <= MAX_RATE_BUCKETS) return; for (const [key, bucket] of rateBuckets) if (now - bucket.startedAt >= RATE_WINDOW_MS) rateBuckets.delete(key); }
-function rateLimited(req: express.Request, bucket: string, limit: number) { const key = clientKey(req, bucket); const now = Date.now(); const current = rateBuckets.get(key); if (!current || now - current.startedAt >= RATE_WINDOW_MS) { pruneRateBuckets(now); rateBuckets.set(key, { startedAt: now, count: 1 }); return false; } current.count += 1; return current.count > limit; }
+function rateLimited(req: express.Request, bucket: string, limit: number) { return rateLimiter.check(`${bucket}:${req.ip || 'unknown'}`, limit); }
 function cleanText(value: unknown, maxLength: number) { return typeof value === 'string' ? value.trim().slice(0, maxLength) : ''; }
 function hash(value: string) { return crypto.createHash('sha256').update(`${ANALYTICS_SALT}:${value}`).digest('hex').slice(0, 24); }
 function safeReferrer(value: unknown) { try { return value ? new URL(String(value)).origin.slice(0, 160) : ''; } catch { return ''; } }
@@ -63,11 +88,13 @@ async function callAiRouter(system: string, user: string) {
       signal: controller.signal
     });
     if (genResponse.ok) {
-      const genData = (await genResponse.json()) as any;
-      const text = genData?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (text) return String(text).trim();
-      if (genData?.reply) return String(genData.reply).trim();
-      if (genData?.text) return String(genData.text).trim();
+      // Bounded read + strict extraction: the router is external input,
+      // so its body cannot stream unbounded into memory and a non-string
+      // reply must fall through to the next fallback, not render as
+      // "[object Object]". Multi-part replies are joined, not truncated.
+      const raw = await readTextCapped(genResponse.body, 262_144);
+      const reply = raw ? extractAiReplyText(JSON.parse(raw)) : null;
+      if (reply) return capReply(reply);
     } else if (genResponse.status === 404 && !AI_ROUTER_BASE_URL.includes('getjobready-ai-proxy')) {
       // Only fall back to OpenAI-compatible route for custom routers that expose /v1/chat/completions
       const response = await fetch(`${AI_ROUTER_BASE_URL}/v1/chat/completions`, {
@@ -84,9 +111,9 @@ async function callAiRouter(system: string, user: string) {
         signal: controller.signal
       });
       if (response.ok) {
-        const data = (await response.json()) as any;
-        const content = data?.choices?.[0]?.message?.content;
-        if (content) return String(content).trim();
+        const raw = await readTextCapped(response.body, 262_144);
+        const reply = raw ? extractAiReplyText(JSON.parse(raw)) : null;
+        if (reply) return capReply(reply);
       }
     }
 
@@ -97,9 +124,55 @@ async function callAiRouter(system: string, user: string) {
 }
 
 async function startServer() {
-  const app = express(); const PORT = Number(process.env.PORT || 3000); await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 }).catch(() => undefined); app.set('trust proxy', TRUST_PROXY); app.disable('x-powered-by');
-  app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin'); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()'); if (process.env.NODE_ENV === 'production') { res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains'); res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; img-src 'self' data:; media-src 'self' blob: https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'"); } next(); });
-  app.use(express.json({ limit: '32kb' })); app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+  const app = express(); const PORT = parsePort(process.env.PORT); await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 }).catch(() => undefined); app.set('trust proxy', TRUST_PROXY); app.disable('x-powered-by');
+  // Helmet-style header set, hand-rolled to avoid a new dependency.
+  // COOP same-origin: no OAuth/payment popups need window.opener access.
+  // CORP same-site: apex/www may load assets, other sites may not embed
+  // them (social scrapers fetch server-side and are unaffected). COEP is
+  // deliberately omitted: require-corp would block the Google Fonts and
+  // GitHub-hosted demo video, which send no CORP opt-in.
+  app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin'); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()'); res.setHeader('Cross-Origin-Opener-Policy', 'same-origin'); res.setHeader('Cross-Origin-Resource-Policy', 'same-site'); res.setHeader('X-DNS-Prefetch-Control', 'off'); if (process.env.NODE_ENV === 'production') { res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains'); res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; img-src 'self' data:; media-src 'self' blob: https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'"); } next(); });
+  app.use(express.json({ limit: '32kb' }));
+  // Body-parser failures (malformed/oversized JSON) must answer API clients
+  // with JSON, not Express's default HTML error page.
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const status = Number(err?.status ?? err?.statusCode);
+    if (req.path.startsWith('/api/') && (err?.type === 'entity.parse.failed' || err?.type === 'entity.too.large' || status === 400 || status === 413)) {
+      return res.status(status === 413 ? 413 : 400).json({ error: status === 413 ? 'Request body too large' : 'Request body must be valid JSON' });
+    }
+    return next(err);
+  });
+  app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+  // Cross-site POST guard: other sites cannot drive a visitor's browser
+  // to spam leads, burn AI quota, pollute analytics, or hit admin
+  // login/logout. No-Origin clients (curl/monitors) pass, rate-limited.
+  app.use('/api', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS'
+      && !isAllowedApiOrigin(req.headers.origin, req.headers.host, req.headers['sec-fetch-site'] as string | undefined)) {
+      return res.status(403).json({ error: 'Cross-site requests are not allowed' });
+    }
+    return next();
+  });
+  // dist/ is both the static root and the server bundle's home: never serve
+  // the bundle (or its sourcemap, which embeds the full server source), nor
+  // the private data/ inbox if a dist-only deploy puts it in the static root.
+  app.use((req, res, next) => {
+    if (isPrivatePath(req.path)) return res.status(404).type('text/plain').send('Not found');
+    return next();
+  });
+  // Canonical admin route: /admin/ used to render the marketing page
+  // (the client matches the pathname exactly), and the dashboard shell
+  // must never be indexed even though robots.txt already disallows it.
+  app.use((req, res, next) => {
+    // Legal pages are real static documents (linkable/shareable), not
+    // modal-only copy; the extensionless forms redirect to them.
+    if (req.path === '/privacy' || req.path === '/privacy/') return res.redirect(301, '/privacy.html');
+    if (req.path === '/terms' || req.path === '/terms/') return res.redirect(301, '/terms.html');
+    const route = resolveSpaRoute(req.path);
+    if (route === 'admin-redirect') return res.redirect(301, '/admin');
+    if (route === 'admin') res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    return next();
+  });
   const getAiClient = () => { const apiKey = process.env.GEMINI_API_KEY; if (!apiKey) return null; try { return new GoogleGenAI({ apiKey }); } catch (err) { console.error('Failed to initialize GoogleGenAI client:', err); return null; } };
 
   const buildFallbackReply = (message: string, channel = 'slack') => {
@@ -131,7 +204,7 @@ async function startServer() {
     return `### Suggested approach (${channelLabel})\n\n1. **Clarify the situation:** Capture the role, team members involved, timeline, and desired outcome.\n2. **Separate execution from judgement:** Let AI draft the checklist, message, or summary while sensitive people decisions go to your Fractional CHRO.\n3. **Close the loop:** Confirm owner and next check-in date inside your team workspace.\n\n### Next actions\n1. Share the key constraints (deadline, budget, or sensitivity) with your CHRO.\n2. Draft the communication or checklist for human review before sending.\n3. Set a follow-up trigger so nothing slips past the week.`;
   };
 
-  app.post('/api/analytics/events', async (req, res) => { if (rateLimited(req, 'analytics', ANALYTICS_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many analytics events' }); const event = cleanText(req.body?.event, 40); const allowed = new Set(['page_view', 'cta_click', 'ai_prompt', 'calculator_interaction', 'demo_interaction']); if (!allowed.has(event)) return res.status(400).json({ error: 'Unsupported analytics event' }); try { await appendJsonl(ANALYTICS_STORE_PATH, { timestamp: new Date().toISOString(), event, label: cleanText(req.body?.label, 120), path: cleanText(req.body?.path, 160).split('?')[0] || '/', session: hash(cleanText(req.body?.sessionId, 120) || `${req.ip}:${req.headers['user-agent'] || ''}`), referrer: safeReferrer(req.body?.referrer), ip: hash(req.ip || 'unknown') }); return res.status(204).end(); } catch (error) { console.error('Analytics storage error:', error); return res.status(204).end(); } });
+  app.post('/api/analytics/events', async (req, res) => { if (rateLimited(req, 'analytics', ANALYTICS_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many analytics events' }); const event = cleanText(req.body?.event, 40); const allowed = new Set(['page_view', 'cta_click', 'ai_prompt', 'calculator_interaction', 'demo_interaction']); if (!allowed.has(event)) return res.status(400).json({ error: 'Unsupported analytics event' }); try { await appendJsonl(ANALYTICS_STORE_PATH, { timestamp: new Date().toISOString(), event, label: cleanSingleLine(req.body?.label, 120), path: sanitizeAnalyticsPath(req.body?.path), session: hash(cleanText(req.body?.sessionId, 120) || `${req.ip}:${req.headers['user-agent'] || ''}`), referrer: safeReferrer(req.body?.referrer), ip: hash(req.ip || 'unknown') }); return res.status(204).end(); } catch (error) { console.error('Analytics storage error:', error); return res.status(204).end(); } });
 
   app.post('/api/admin/login', (req, res) => {
     if (!ADMIN_PASSWORD || !ADMIN_SESSION_SECRET) return res.status(503).json({ error: 'Admin access is not configured. Set ADMIN_PASSWORD and ADMIN_SESSION_SECRET in the production environment.' });
@@ -158,11 +231,17 @@ async function startServer() {
   app.get('/api/admin/overview', requireAdmin, async (_req, res) => { const [events, leads] = await Promise.all([readJsonl<any>(ANALYTICS_STORE_PATH), readJsonl<any>(LEAD_STORE_PATH)]); const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000; const recentEvents = events.filter((item) => Date.parse(item.timestamp) >= cutoff); const visits = recentEvents.filter((item) => item.event === 'page_view'); const unique = new Set(visits.map((item) => item.session)); const clicks = recentEvents.filter((item) => item.event === 'cta_click'); const ai = recentEvents.filter((item) => item.event === 'ai_prompt'); const calc = recentEvents.filter((item) => item.event === 'calculator_interaction'); const demo = recentEvents.filter((item) => item.event === 'demo_interaction'); const recentLeads = leads.filter((item) => Date.parse(item.receivedAt) >= cutoff).sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt)).slice(0, 100); const pageCounts = new Map<string, number>(); visits.forEach((item) => pageCounts.set(item.path, (pageCounts.get(item.path) || 0) + 1)); const actionCounts = new Map<string, number>(); clicks.forEach((item) => { const label = item.label || 'Untitled action'; actionCounts.set(label, (actionCounts.get(label) || 0) + 1); }); return res.json({ configured: Boolean(ADMIN_PASSWORD), metrics: { visits: visits.length, uniqueVisitors: unique.size, ctaClicks: clicks.length, aiRequests: ai.length, calculatorInteractions: calc.length, demoInteractions: demo.length, leads: recentLeads.length }, topPages: [...pageCounts.entries()].map(([path, count]) => ({ path, visits: count })).sort((a, b) => b.visits - a.visits).slice(0, 8), topActions: [...actionCounts.entries()].map(([label, count]) => ({ label, clicks: count })).sort((a, b) => b.clicks - a.clicks).slice(0, 10), leads: recentLeads }); });
 
   app.post('/api/concierge', async (req, res) => {
-    if (rateLimited(req, 'ai', AI_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many AI requests. Please try again shortly.' });
+    // Validate before the rate limiter: empty/type-confused requests used
+    // to burn the per-IP AI quota, so a burst of junk locked the same
+    // visitor out of a real question for the rest of the window.
     const message = cleanText(req.body?.message, 4000);
-    const context = req.body?.context && typeof req.body.context === 'object' ? req.body.context : {};
-    const channel = cleanText((context as Record<string, unknown>).channel, 24) || 'slack';
     if (!message) return res.status(400).json({ error: 'Message string is required' });
+    if (rateLimited(req, 'ai', AI_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many AI requests. Please try again shortly.' });
+    // Only allowlisted context fields reach the prompt: the channel is
+    // interpolated into the system prompt, and arbitrary client JSON was
+    // previously forwarded verbatim (injection / prompt-cost surface).
+    const context = sanitizeConciergeContext(req.body?.context);
+    const channel = context.channel;
     const suggestions = [
       'Prepare this for my Fractional CHRO',
       'Turn this into an onboarding workflow',
@@ -170,7 +249,7 @@ async function startServer() {
     ];
     try {
       const systemPrompt = `You are Hercules, the AI workforce supporting a Fractional CHRO for founders and CEOs. The Fractional CHRO owns judgement, strategy and sensitive decisions; you prepare, execute, follow up and surface what needs human attention. Be practical, concise and founder-friendly. Format for ${channel}. Do not present Hercules as a compliance-only product. When legal or employment-law issues arise, flag that jurisdiction-specific professional advice may be required. End with 3 useful next actions.`;
-      const prompt = `Founder context: ${JSON.stringify(context).slice(0, 8000)}\nFounder question: ${message}`;
+      const prompt = `Founder context: ${JSON.stringify(context)}\nFounder question: ${message}`;
       try {
         const reply = await callAiRouter(systemPrompt, prompt);
         return res.json({ reply, fallback: false, suggestions });
@@ -178,8 +257,13 @@ async function startServer() {
         console.warn('AI router unavailable, trying direct Gemini fallback:', routerError);
         const ai = getAiClient();
         if (ai) {
-          const response = await ai.models.generateContent({ model: AI_ROUTER_MODEL, contents: `${systemPrompt}\n\n${prompt}` });
-          return res.json({ reply: response.text || 'Hercules is ready to assist with your HR request.', fallback: false, suggestions });
+          // Same deadline as the router call: without it a hung Gemini
+          // request hung the visitor's demo indefinitely (the client has
+          // no deadline of its own), and an empty reply was dressed up
+          // as a successful AI answer instead of using the fallback.
+          const response = await ai.models.generateContent({ model: AI_ROUTER_MODEL, contents: `${systemPrompt}\n\n${prompt}`, config: { abortSignal: AbortSignal.timeout(AI_ROUTER_TIMEOUT_MS) } });
+          if (!response.text?.trim()) throw new Error('Gemini fallback returned no text');
+          return res.json({ reply: capReply(response.text), fallback: false, suggestions });
         }
         throw routerError;
       }
@@ -193,15 +277,68 @@ async function startServer() {
     }
   });
 
-  app.post('/api/leads', async (req, res) => { if (rateLimited(req, 'lead', LEAD_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many submissions. Please try again later.' }); const lead = { name: cleanText(req.body?.name, 120), email: cleanText(req.body?.email, 254), phone: cleanText(req.body?.phone, 40), company: cleanText(req.body?.company, 160), topic: cleanText(req.body?.topic, 200), teamSize: cleanText(req.body?.teamSize, 80), notes: cleanText(req.body?.notes, 2000), source: cleanText(req.body?.source, 80) || 'hercules-website' }; if (!lead.name || !lead.email) return res.status(400).json({ error: 'Name and email are required' }); if (!/^\S+@\S+\.\S+$/.test(lead.email)) return res.status(400).json({ error: 'Enter a valid email address' }); if (LEAD_WEBHOOK_URL) { try { const response = await fetch(LEAD_WEBHOOK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lead), signal: AbortSignal.timeout(10000) }); if (!response.ok) throw new Error(`Lead webhook returned ${response.status}`); return res.status(202).json({ ok: true, delivery: 'webhook' }); } catch (error) { console.error('Lead webhook delivery failed; using local inbox fallback:', error); } } try { await storeLeadLocal(lead); return res.status(202).json({ ok: true, delivery: 'local_inbox' }); } catch (error) { console.error('Local lead storage failed:', error); return res.status(503).json({ error: 'Lead capture is temporarily unavailable. Please try again shortly.' }); } });
+  app.post('/api/leads', async (req, res) => {
+    if (rateLimited(req, 'lead', LEAD_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many submissions. Please try again later.' });
+    // Honeypot + time trap (see http-guards): a filled honeypot gets a
+    // fake success and is neither stored nor webhooked, so bots cannot
+    // learn which check caught them; a too-fast human (autofill) gets a
+    // recoverable retry message instead of a silently lost lead.
+    const spamVerdict = checkLeadSpamSignals(req.body);
+    if (spamVerdict === 'honeypot') return res.status(202).json({ ok: true, delivery: 'local_inbox' });
+    if (spamVerdict === 'too-fast') return res.status(400).json({ error: 'That was quick — please wait a moment and press send again.' });
+    // Single-line fields are collapsed to one line: embedded newlines in a
+    // name/email would otherwise ride into the webhook payload and any
+    // mail/chat message it forwards to. Notes may stay multi-line.
+    const lead = { name: cleanSingleLine(req.body?.name, 120), email: cleanSingleLine(req.body?.email, 254), phone: cleanSingleLine(req.body?.phone, 40), company: cleanSingleLine(req.body?.company, 160), topic: cleanSingleLine(req.body?.topic, 200), teamSize: cleanSingleLine(req.body?.teamSize, 80), notes: cleanText(req.body?.notes, 2000), source: cleanSingleLine(req.body?.source, 80) || 'hercules-website' };
+    if (!lead.name || !lead.email) return res.status(400).json({ error: 'Name and email are required' });
+    if (!isValidLeadEmail(lead.email)) return res.status(400).json({ error: 'Enter a valid email address' });
+    const dedupeKey = hash(leadDedupeKey(lead));
+    // The gate reserves this lead synchronously, so an identical
+    // submission arriving while this one is still storing/webhooking
+    // waits and is answered as a duplicate instead of delivering twice.
+    const { delivery, duplicate } = await leadGate.run(dedupeKey, async () => {
+      // Always record the lead in the private local inbox first: it is
+      // the admin dashboard's source, so webhook-only delivery used to
+      // make leads invisible in /admin. The webhook is an extra channel.
+      let storedLocally = false;
+      try {
+        await storeLeadLocal(lead);
+        storedLocally = true;
+      } catch (error) {
+        console.error('Local lead storage failed:', error);
+      }
+      if (LEAD_WEBHOOK_URL) {
+        try {
+          const response = await fetch(LEAD_WEBHOOK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lead), signal: AbortSignal.timeout(10000) });
+          if (!response.ok) throw new Error(`Lead webhook returned ${response.status}`);
+          return 'webhook';
+        } catch (error) {
+          console.error('Lead webhook delivery failed:', error);
+        }
+      }
+      return storedLocally ? 'local_inbox' : null;
+    });
+    if (!delivery) return res.status(503).json({ error: 'Lead capture is temporarily unavailable. Please try again shortly.' });
+    return res.status(202).json({ ok: true, delivery, ...(duplicate ? { duplicate: true } : {}) });
+  });
 
-  app.get('/api/health', async (_req, res) => { let aiRouter = 'unreachable'; try { const response = await fetch(`${AI_ROUTER_BASE_URL}/health`, { headers: { ...(process.env.AI_ROUTER_API_KEY ? { Authorization: `Bearer ${process.env.AI_ROUTER_API_KEY}` } : {}) }, signal: AbortSignal.timeout(5000) }); aiRouter = response.ok ? 'ok' : `http_${response.status}`; } catch {} const geminiFallback = Boolean(process.env.GEMINI_API_KEY); const leadCapture = LEAD_WEBHOOK_URL ? 'webhook_configured_with_local_fallback' : 'local_inbox'; const status = aiRouter === 'ok' ? 'ok' : geminiFallback ? 'degraded' : 'unavailable'; res.status(status === 'unavailable' ? 503 : 200).json({ status, name: 'Hercules Backend API', aiRouter, aiFallback: geminiFallback ? 'configured' : 'not_configured', leadCapture, admin: ADMIN_PASSWORD ? 'configured' : 'not_configured' }); });
+  app.get('/api/health', async (_req, res) => {
+    const aiRouter = await probeAiRouter();
+    const geminiFallback = Boolean(process.env.GEMINI_API_KEY);
+    const leadCapture = LEAD_WEBHOOK_URL ? 'webhook_and_local_inbox' : 'local_inbox';
+    const health = resolveHealth(aiRouter === 'ok', geminiFallback);
+    return res.status(health.httpStatus).json({ status: health.status, name: 'Hercules Backend API', aiRouter, aiFallback: geminiFallback ? 'configured' : 'not_configured', concierge: health.concierge, leadCapture, admin: ADMIN_PASSWORD ? 'configured' : 'not_configured' });
+  });
+
+  // Unknown API routes (or wrong methods) answer JSON 404 instead of
+  // falling through to the SPA shell with HTTP 200.
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
   const sendOgImage = (_req: express.Request, res: express.Response) => {
     const candidatePaths = [
-      path.join(moduleDir, 'dist', 'og-image.jpg'),
-      path.join(moduleDir, 'public', 'og-image.jpg'),
-      path.join(moduleDir, 'og-image.jpg')
+      path.join(STATIC_DIR, 'og-image.jpg'),
+      path.join(APP_ROOT, 'public', 'og-image.jpg'),
+      path.join(APP_ROOT, 'og-image.jpg')
     ];
     const imagePath = candidatePaths.find((p) => existsSync(p));
     if (imagePath) {
@@ -218,8 +355,8 @@ async function startServer() {
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
   } else {
-    app.use('/assets', express.static(path.join(moduleDir, 'dist', 'assets'), { maxAge: '1y', immutable: true }));
-    app.use(express.static(path.join(moduleDir, 'dist'), {
+    app.use('/assets', express.static(path.join(STATIC_DIR, 'assets'), { maxAge: '1y', immutable: true }));
+    app.use(express.static(STATIC_DIR, {
       maxAge: '1h',
       index: false,
       setHeaders: (res, filePath) => {
@@ -229,13 +366,32 @@ async function startServer() {
       },
     }));
     app.get('*', (req, res) => {
-      if (/\.(jpe?g|png|gif|svg|ico|webp|mp4|webm|js|css|map|json|txt|woff2?)$/i.test(req.path)) {
-        return res.status(404).type('text/plain').send('Not found');
+      // Only / and /admin are real SPA routes. Unknown paths answer a real
+      // 404 instead of the homepage with HTTP 200 (soft 404).
+      if (resolveSpaRoute(req.path) === 'not-found') {
+        if (/\.(jpe?g|png|gif|svg|ico|webp|mp4|webm|js|css|map|json|txt|woff2?)$/i.test(req.path)) {
+          return res.status(404).type('text/plain').send('Not found');
+        }
+        res.setHeader('X-Robots-Tag', 'noindex');
+        return res.status(404).type('html').send('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Page not found — Hercules</title></head><body style="font-family:system-ui,sans-serif;margin:4rem auto;max-width:32rem;padding:0 1rem;color:#0f172a"><h1>Page not found</h1><p>That page doesn&rsquo;t exist. <a href="/">Go to the Hercules homepage</a>.</p></body></html>');
       }
       res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-      return res.sendFile(path.join(moduleDir, 'dist', 'index.html'));
+      return res.sendFile(path.join(STATIC_DIR, 'index.html'));
     });
   }
-  app.listen(PORT, () => console.log(`Hercules server running on port ${PORT}`));
+  const server = app.listen(PORT, () => console.log(`Hercules server running on port ${PORT}`));
+  // Hosts restart Node apps with SIGTERM (deploys, scaling): stop taking
+  // new connections and let in-flight lead/AI requests finish instead of
+  // dying mid-write. Force-exit if a connection hangs past the grace.
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, shutting down gracefully`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 10_000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 startServer().catch((error) => { console.error('Failed to start Hercules:', error); process.exit(1); });

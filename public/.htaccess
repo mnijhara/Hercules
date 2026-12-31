@@ -1,0 +1,58 @@
+# Static-host fallback for the built site (Vite copies this to dist/.htaccess).
+#
+# The supported production setup is the Node app (`npm run build` +
+# `npm start`), which serves the site AND the /api/* endpoints. This file
+# only matters if a host (e.g. Hostinger) is pointed at the built dist/
+# folder as a plain Apache document root: the marketing site and SPA
+# routes then serve correctly instead of a default/404 page, while API
+# calls fail visibly as JSON 404s rather than returning the HTML shell.
+# It has no effect under the Node server (Express ignores dotfiles).
+
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  # Never expose the Node server bundle if dist/ is the document root.
+  RewriteRule ^server\.js(\.map)?$ - [R=404,L]
+
+  # Nor the private lead/analytics inbox, if it ever lands in the docroot.
+  RewriteRule ^data(/|$) - [R=404,L]
+
+  # No API exists in static mode: answer honestly instead of SPA HTML.
+  RewriteRule ^api(/|$) - [R=404,L]
+
+  # Canonical admin route (the client matches the pathname exactly).
+  RewriteRule ^admin/$ /admin [R=301,L]
+
+  # Legal pages are real static documents; extensionless forms redirect.
+  RewriteRule ^privacy/?$ /privacy.html [R=301,L]
+  RewriteRule ^terms/?$ /terms.html [R=301,L]
+
+  # SPA fallback for the only two real routes; real files are served as-is.
+  # Unknown paths answer a real 404 instead of the homepage with HTTP 200.
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^(admin)?$ index.html [L]
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule ^ - [R=404,L]
+</IfModule>
+
+<IfModule mod_headers.c>
+  Header set X-Content-Type-Options "nosniff"
+  Header set Referrer-Policy "strict-origin-when-cross-origin"
+  Header set X-Frame-Options "SAMEORIGIN"
+  Header set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+  Header set Cross-Origin-Opener-Policy "same-origin"
+  Header set Cross-Origin-Resource-Policy "same-site"
+  Header set X-DNS-Prefetch-Control "off"
+
+  # Hashed build assets can be cached hard; the HTML shell must not be,
+  # so visitors pick up new deploys immediately.
+  <FilesMatch "\.(?:js|css|woff2?)$">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+  <FilesMatch "\.html$">
+    Header set Cache-Control "no-cache, must-revalidate"
+  </FilesMatch>
+</IfModule>
