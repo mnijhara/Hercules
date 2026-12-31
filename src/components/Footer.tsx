@@ -1,10 +1,8 @@
 import React from 'react';
 import { MessageSquare } from 'lucide-react';
-import type { LegalTab } from './LegalInfoModal';
 
 interface FooterProps {
   onOpenAddSlackModal: () => void;
-  onOpenLegalModal: (tab: LegalTab) => void;
 }
 
 const footerLinks = [
@@ -18,7 +16,7 @@ const footerLinks = [
   ['#callback-form', 'Contact'],
 ];
 
-export const Footer: React.FC<FooterProps> = ({ onOpenAddSlackModal, onOpenLegalModal }) => (
+export const Footer: React.FC<FooterProps> = ({ onOpenAddSlackModal }) => (
   <footer className="relative overflow-hidden border-t border-slate-800 bg-slate-900 pb-7 pt-8 text-slate-400 sm:pb-8 sm:pt-10">
     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
       <div className="grid gap-6 border-b border-slate-800 pb-7 md:grid-cols-2 lg:grid-cols-12 lg:gap-7">
@@ -66,20 +64,12 @@ export const Footer: React.FC<FooterProps> = ({ onOpenAddSlackModal, onOpenLegal
       <div className="flex flex-col gap-3 pt-5 text-xs text-slate-400 md:flex-row md:items-center md:justify-between">
         <span>© 2026 Hercules HR · Fractional CHRO + AI workforce</span>
         <div className="flex flex-wrap items-center gap-4">
-          <button
-            type="button"
-            onClick={() => onOpenLegalModal('privacy')}
-            className="transition-colors hover:text-white"
-          >
+          <a href="/privacy.html" className="transition-colors hover:text-white">
             Privacy &amp; Data Security
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenLegalModal('terms')}
-            className="transition-colors hover:text-white"
-          >
+          </a>
+          <a href="/terms.html" className="transition-colors hover:text-white">
             Terms of Service
-          </button>
+          </a>
         </div>
       </div>
     </div>

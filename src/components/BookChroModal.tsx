@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X, CheckCircle2, UserCheck, Send, Loader2, AlertCircle } from 'lucide-react';
 import { useModalFocus } from './useModalFocus';
+import { LeadHoneypotField } from './LeadSpamTrap';
+import { submitLead } from '../leadSubmission';
 
 interface BookChroModalProps {
   isOpen: boolean;
@@ -28,10 +30,16 @@ export const BookChroModal: React.FC<BookChroModalProps> = ({ isOpen, onClose })
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const successRef = useRef<HTMLDivElement>(null);
+  const [honeypot, setHoneypot] = useState('');
+  const formStartedAtRef = useRef(Date.now());
+  // Bumped on every open: a submission still in flight when the modal is
+  // closed and reopened must not mark the fresh form as submitted.
+  const submitGenerationRef = useRef(0);
   const dialogRef = useModalFocus(isOpen, onClose);
 
   useEffect(() => {
     if (!isOpen) return;
+    submitGenerationRef.current += 1;
     setSubmitted(false);
     setError('');
     setSubmitting(false);
@@ -41,32 +49,31 @@ export const BookChroModal: React.FC<BookChroModalProps> = ({ isOpen, onClose })
     setEmail('');
     setPhone('');
     setNotes('');
+    setHoneypot('');
+    formStartedAtRef.current = Date.now();
   }, [isOpen]);
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    const generation = submitGenerationRef.current;
     setError('');
     setSubmitting(true);
     try {
-      const response = await fetch('/api/leads', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: name.trim(),
-          email: email.trim(),
-          phone: phone.trim(),
-          topic: selectedTopic,
-          teamSize,
-          notes: notes.trim(),
-          source: 'fractional-chro-booking',
-        }),
-      });
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error(data?.error || 'We could not submit your request.');
-      }
+      await submitLead({
+        name: name.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
+        topic: selectedTopic,
+        teamSize,
+        notes: notes.trim(),
+        source: 'fractional-chro-booking',
+        company_fax: honeypot,
+        formStartedAt: formStartedAtRef.current,
+      }, 'We could not submit your request. Please try again.');
+      if (generation !== submitGenerationRef.current) return;
       setName(name.trim());
       setEmail(email.trim());
       setPhone(phone.trim());
@@ -74,9 +81,10 @@ export const BookChroModal: React.FC<BookChroModalProps> = ({ isOpen, onClose })
       setSubmitted(true);
       requestAnimationFrame(() => successRef.current?.focus());
     } catch (err) {
+      if (generation !== submitGenerationRef.current) return;
       setError(err instanceof Error ? err.message : 'We could not submit your request. Please try again.');
     } finally {
-      setSubmitting(false);
+      if (generation === submitGenerationRef.current) setSubmitting(false);
     }
   };
 
@@ -157,7 +165,8 @@ export const BookChroModal: React.FC<BookChroModalProps> = ({ isOpen, onClose })
               </div>
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} className="relative space-y-4">
+              <LeadHoneypotField id="chro-company-fax" value={honeypot} onChange={setHoneypot} />
               <div>
                 <p className="mb-2 font-mono text-[11px] font-bold uppercase tracking-wider text-slate-700">
                   1. What should your CHRO help with?

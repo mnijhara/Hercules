@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, MessageSquare, CheckCircle2, ShieldCheck, ArrowRight, Loader2, AlertCircle } from 'lucide-react';
 import { useModalFocus } from './useModalFocus';
+import { LeadHoneypotField } from './LeadSpamTrap';
+import { submitLead } from '../leadSubmission';
 import type { CalculatorContext } from './FounderCalculatorSection';
 
 interface AddSlackModalProps {
@@ -36,9 +38,15 @@ export const AddSlackModal: React.FC<AddSlackModalProps> = ({
   const [error, setError] = useState('');
   const [delivery, setDelivery] = useState<'webhook' | 'local_inbox' | null>(null);
   const dialogRef = useModalFocus(isOpen, onClose);
+  const [honeypot, setHoneypot] = useState('');
+  const formStartedAtRef = useRef(Date.now());
+  // Bumped on every open: a submission still in flight when the modal is
+  // closed and reopened must not mark the fresh form as submitted.
+  const submitGenerationRef = useRef(0);
 
   useEffect(() => {
     if (!isOpen) return;
+    submitGenerationRef.current += 1;
     setStep('form');
     setError('');
     setSubmitting(false);
@@ -47,6 +55,8 @@ export const AddSlackModal: React.FC<AddSlackModalProps> = ({
     setFounderEmail('');
     setTeamSize(teamSizeBucket(calculatorContext?.teamSize));
     setChannels([]);
+    setHoneypot('');
+    formStartedAtRef.current = Date.now();
   }, [isOpen, calculatorContext]);
 
   if (!isOpen) return null;
@@ -58,6 +68,8 @@ export const AddSlackModal: React.FC<AddSlackModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    const generation = submitGenerationRef.current;
     setError('');
     const cleanWorkspaceName = workspaceName.trim();
     const cleanFounderEmail = founderEmail.trim();
@@ -75,29 +87,27 @@ export const AddSlackModal: React.FC<AddSlackModalProps> = ({
     ].filter(Boolean);
 
     try {
-      const response = await fetch('/api/leads', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: cleanWorkspaceName,
-          company: cleanWorkspaceName,
-          email: cleanFounderEmail,
-          teamSize,
-          topic: selectedPlan || 'Workspace setup request',
-          notes: contextLines.join(' | '),
-          source: 'workspace-deployment-request',
-        }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data?.error || 'We could not submit the setup request.');
+      const data = await submitLead({
+        name: cleanWorkspaceName,
+        company: cleanWorkspaceName,
+        email: cleanFounderEmail,
+        teamSize,
+        topic: selectedPlan || 'Workspace setup request',
+        notes: contextLines.join(' | '),
+        source: 'workspace-deployment-request',
+        company_fax: honeypot,
+        formStartedAt: formStartedAtRef.current,
+      }, 'We could not submit the setup request. Please try again.');
+      if (generation !== submitGenerationRef.current) return;
       setWorkspaceName(cleanWorkspaceName);
       setFounderEmail(cleanFounderEmail);
-      setDelivery(data?.delivery === 'webhook' ? 'webhook' : 'local_inbox');
+      setDelivery(data.delivery);
       setStep('success');
     } catch (err) {
+      if (generation !== submitGenerationRef.current) return;
       setError(err instanceof Error ? err.message : 'We could not submit the setup request. Please try again.');
     } finally {
-      setSubmitting(false);
+      if (generation === submitGenerationRef.current) setSubmitting(false);
     }
   };
 
@@ -167,7 +177,8 @@ export const AddSlackModal: React.FC<AddSlackModalProps> = ({
               )}
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-3.5">
+            <form onSubmit={handleSubmit} className="relative space-y-3.5">
+              <LeadHoneypotField id="workspace-company-fax" value={honeypot} onChange={setHoneypot} />
               <div>
                 <label htmlFor="workspace-company" className="mb-1 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-700">
                   Company / Startup Name *

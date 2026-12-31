@@ -10,29 +10,63 @@ import { ProblemSection } from './components/ProblemSection';
 import { ProductOverviewSection } from './components/ProductOverviewSection';
 import { OperatingRhythmSection } from './components/OperatingRhythmSection';
 import { FounderCalculatorSection, type CalculatorContext } from './components/FounderCalculatorSection';
-import { WorkspaceAIDemoSection } from './components/WorkspaceAIDemoSection';
 import { PricingSection } from './components/PricingSection';
 import { FaqSection } from './components/FaqSection';
 import { CallbackFormSection } from './components/CallbackFormSection';
-import { VideoDemoModal } from './components/VideoDemoModal';
-import { AddSlackModal } from './components/AddSlackModal';
-import { BookChroModal } from './components/BookChroModal';
-import { LegalInfoModal, type LegalTab } from './components/LegalInfoModal';
 import { Footer } from './components/Footer';
 import { UserRound } from 'lucide-react';
 import { track } from './analytics';
 
 const AdminDashboard = React.lazy(() => import('./AdminDashboard'));
 
+// Heavy interactive code most visitors never open (the video walkthrough
+// alone is ~800 lines) is split out of the initial bundle and fetched
+// only when actually requested; the AI demo section below the fold loads
+// in parallel instead of blocking first paint/interaction of the hero.
+const WorkspaceAIDemoSection = React.lazy(() =>
+  import('./components/WorkspaceAIDemoSection').then((m) => ({ default: m.WorkspaceAIDemoSection }))
+);
+const VideoDemoModal = React.lazy(() =>
+  import('./components/VideoDemoModal').then((m) => ({ default: m.VideoDemoModal }))
+);
+const AddSlackModal = React.lazy(() =>
+  import('./components/AddSlackModal').then((m) => ({ default: m.AddSlackModal }))
+);
+const BookChroModal = React.lazy(() =>
+  import('./components/BookChroModal').then((m) => ({ default: m.BookChroModal }))
+);
+
+const modalFallback = (
+  <div
+    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 text-sm font-semibold text-white"
+    role="status"
+    aria-live="polite"
+  >
+    Loading…
+  </div>
+);
+
 export default function App() {
   const [isVideoDemoOpen, setIsVideoDemoOpen] = useState(false);
   const [isAddSlackOpen, setIsAddSlackOpen] = useState(false);
   const [isBookChroOpen, setIsBookChroOpen] = useState(false);
-  const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
   const [currency, setCurrency] = useState<'INR' | 'USD'>('INR');
   const [selectedPlan, setSelectedPlan] = useState<string | null>(null);
   const [calculatorContext, setCalculatorContext] = useState<CalculatorContext | null>(null);
   const [showFloatingWidget, setShowFloatingWidget] = useState(false);
+  // Lazy modals mount on first open and stay mounted afterwards, so
+  // closing one does not discard anything the visitor already typed.
+  const [everOpened, setEverOpened] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const opened = [
+      isVideoDemoOpen && 'video',
+      isAddSlackOpen && 'setup',
+      isBookChroOpen && 'chro',
+    ].filter(Boolean) as string[];
+    if (opened.some((key) => !everOpened.has(key))) {
+      setEverOpened((prev) => new Set([...prev, ...opened]));
+    }
+  }, [isVideoDemoOpen, isAddSlackOpen, isBookChroOpen, everOpened]);
 
   const openSetupModal = (options?: { plan?: string; calc?: CalculatorContext }) => {
     setSelectedPlan(options?.plan ?? null);
@@ -41,7 +75,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (window.location.pathname === '/admin') return;
+    if (window.location.pathname.replace(/\/+$/, '') === '/admin') return;
     track('page_view');
     let lastTracked = 0;
     const handleClick = (event: MouseEvent) => {
@@ -60,7 +94,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (window.location.pathname === '/admin') return;
+    if (window.location.pathname.replace(/\/+$/, '') === '/admin') return;
     const hero = document.getElementById('how-it-works');
     const footer = document.querySelector('footer');
     if (!hero && !footer) return;
@@ -82,7 +116,7 @@ export default function App() {
     return () => observer.disconnect();
   }, []);
 
-  if (window.location.pathname === '/admin') {
+  if (window.location.pathname.replace(/\/+$/, '') === '/admin') {
     return (
       <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-300">Loading dashboard…</div>}>
         <AdminDashboard />
@@ -111,7 +145,15 @@ export default function App() {
           onOpenBookModal={() => setIsBookChroOpen(true)}
         />
         <OperatingRhythmSection onOpenBookModal={() => setIsBookChroOpen(true)} />
-        <WorkspaceAIDemoSection onOpenAddSlackModal={() => openSetupModal()} />
+        <Suspense
+          fallback={
+            <section id="workspace-ai" className="flex min-h-[480px] items-center justify-center bg-slate-50 text-sm font-semibold text-slate-500" role="status" aria-live="polite">
+              Loading the workspace demo…
+            </section>
+          }
+        >
+          <WorkspaceAIDemoSection onOpenAddSlackModal={() => openSetupModal()} />
+        </Suspense>
         <FounderCalculatorSection
           currency={currency}
           onCurrencyChange={setCurrency}
@@ -125,10 +167,7 @@ export default function App() {
         <FaqSection />
         <CallbackFormSection />
       </main>
-      <Footer
-        onOpenAddSlackModal={() => openSetupModal()}
-        onOpenLegalModal={(tab) => setLegalTab(tab)}
-      />
+      <Footer onOpenAddSlackModal={() => openSetupModal()} />
       {showFloatingWidget && (
         <button
           type="button"
@@ -142,26 +181,33 @@ export default function App() {
           <span className="text-xs font-extrabold uppercase tracking-wider">Talk to a Fractional CHRO</span>
         </button>
       )}
-      <VideoDemoModal
-        isOpen={isVideoDemoOpen}
-        onClose={() => setIsVideoDemoOpen(false)}
-        onOpenAddSlackModal={() => {
-          setIsVideoDemoOpen(false);
-          openSetupModal();
-        }}
-      />
-      <AddSlackModal
-        isOpen={isAddSlackOpen}
-        onClose={() => setIsAddSlackOpen(false)}
-        selectedPlan={selectedPlan}
-        calculatorContext={calculatorContext}
-      />
-      <BookChroModal isOpen={isBookChroOpen} onClose={() => setIsBookChroOpen(false)} />
-      <LegalInfoModal
-        activeTab={legalTab}
-        onChangeTab={(tab) => setLegalTab(tab)}
-        onClose={() => setLegalTab(null)}
-      />
+      {(isVideoDemoOpen || everOpened.has('video')) && (
+        <Suspense fallback={modalFallback}>
+          <VideoDemoModal
+            isOpen={isVideoDemoOpen}
+            onClose={() => setIsVideoDemoOpen(false)}
+            onOpenAddSlackModal={() => {
+              setIsVideoDemoOpen(false);
+              openSetupModal();
+            }}
+          />
+        </Suspense>
+      )}
+      {(isAddSlackOpen || everOpened.has('setup')) && (
+        <Suspense fallback={modalFallback}>
+          <AddSlackModal
+            isOpen={isAddSlackOpen}
+            onClose={() => setIsAddSlackOpen(false)}
+            selectedPlan={selectedPlan}
+            calculatorContext={calculatorContext}
+          />
+        </Suspense>
+      )}
+      {(isBookChroOpen || everOpened.has('chro')) && (
+        <Suspense fallback={modalFallback}>
+          <BookChroModal isOpen={isBookChroOpen} onClose={() => setIsBookChroOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }
