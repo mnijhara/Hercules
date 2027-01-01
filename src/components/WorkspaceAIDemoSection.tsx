@@ -15,6 +15,7 @@ import {
   Check
 } from 'lucide-react';
 import { track } from '../analytics';
+import { askConcierge } from '../conciergeSubmission';
 
 interface WorkspaceAIDemoSectionProps {
   onOpenAddSlackModal: () => void;
@@ -227,19 +228,12 @@ export const WorkspaceAIDemoSection: React.FC<WorkspaceAIDemoSectionProps> = ({ 
     setIsLoading(true);
 
     try {
-      const response = await fetch('/api/concierge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: trimmed,
-          context: { channel: requestChannel, surface: 'website-demo' },
-        }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data?.error || 'Hercules AI is temporarily unavailable.');
-      setReply(data?.reply || 'Hercules AI returned no response. Please try again.');
-      setSuggestions(Array.isArray(data?.suggestions) ? data.suggestions.slice(0, 3) : []);
-      setIsFallback(Boolean(data?.fallback));
+      // Bounded wait (see conciergeSubmission): a stalled connection used
+      // to leave this demo spinning with the input disabled forever.
+      const data = await askConcierge(trimmed, requestChannel);
+      setReply(data.reply);
+      setSuggestions(data.suggestions);
+      setIsFallback(data.fallback);
       setReplyChannel(requestChannel);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hercules AI is temporarily unavailable.');

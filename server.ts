@@ -7,7 +7,8 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import { createAdminLoginGuard, passwordMatches } from './admin-login-guard.ts';
-import { capReply, checkLeadSpamSignals, cleanSingleLine, createProbeCache, createRateLimiter, createLeadSubmissionGate, isAllowedApiOrigin, leadDedupeKey, isPrivatePath, parsePort, parseTimeoutMs, resolveAppRoot, resolveStaticDir, isValidLeadEmail, resolveHealth, resolveSpaRoute, sanitizeAnalyticsPath, sanitizeConciergeContext, extractAiReplyText, readTextCapped } from './http-guards.ts';
+import { capReply, checkLeadSpamSignals, cleanSingleLine, createProbeCache, createRateLimiter, createLeadSubmissionGate, isAllowedApiOrigin, leadDedupeKey, isPrivatePath, parsePort, parseTimeoutMs, resolveAppRoot, resolveStaticDir, isValidLeadEmail, resolveHealth, resolveSpaRoute, sanitizeAnalyticsPath, sanitizeConciergeContext, extractAiReplyText, readTextCapped, createClientDisconnectSignal, signalWithDeadline } from './http-guards.ts';
+import { ANALYTICS_KEEP_BYTES, ANALYTICS_MAX_BYTES, appendJsonl, appendJsonlBounded, readJsonlTail } from './jsonl-store.ts';
 
 // Resolve everything from this file's location, never process.cwd(): a
 // host that launches `node dist/server.js` from another directory used to
@@ -60,67 +61,67 @@ function rateLimited(req: express.Request, bucket: string, limit: number) { retu
 function cleanText(value: unknown, maxLength: number) { return typeof value === 'string' ? value.trim().slice(0, maxLength) : ''; }
 function hash(value: string) { return crypto.createHash('sha256').update(`${ANALYTICS_SALT}:${value}`).digest('hex').slice(0, 24); }
 function safeReferrer(value: unknown) { try { return value ? new URL(String(value)).origin.slice(0, 160) : ''; } catch { return ''; } }
-async function appendJsonl(filePath: string, value: Record<string, unknown>) { await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 }); await fs.appendFile(filePath, JSON.stringify(value) + '\n', { encoding: 'utf8', mode: 0o600 }); }
-async function readJsonl<T>(filePath: string, maxLines = 20000): Promise<T[]> { try { const raw = await fs.readFile(filePath, 'utf8'); return raw.split('\n').filter(Boolean).slice(-maxLines).flatMap((line) => { try { return [JSON.parse(line) as T]; } catch { return []; } }); } catch { return []; } }
 
 function signAdminSession(timestamp: string) { return crypto.createHmac('sha256', ADMIN_SESSION_SECRET || '').update(timestamp).digest('hex'); }
 function adminSessionValid(req: express.Request) { if (!ADMIN_PASSWORD || !ADMIN_SESSION_SECRET) return false; const raw = req.headers.cookie?.split(';').map((item) => item.trim()).find((item) => item.startsWith('hercules_admin='))?.slice('hercules_admin='.length); if (!raw) return false; const [timestamp, signature] = raw.split('.'); const issuedAt = Number(timestamp); if (!timestamp || !signature || !Number.isFinite(issuedAt) || issuedAt > Date.now() || Date.now() - issuedAt > 8 * 60 * 60 * 1000) return false; const expected = signAdminSession(timestamp); try { return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected)); } catch { return false; } }
 function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) { if (!adminSessionValid(req)) return res.status(401).json({ error: ADMIN_PASSWORD ? 'Admin authentication required' : 'Admin access is not configured' }); next(); }
 
-async function storeLeadLocal(lead: Record<string, string>) { await appendJsonl(LEAD_STORE_PATH, { id: crypto.randomUUID(), receivedAt: new Date().toISOString(), ...lead }); }
-async function callAiRouter(system: string, user: string) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), AI_ROUTER_TIMEOUT_MS);
-  try {
-    // Primary: Cloudflare Worker POST /generate endpoint (the live endpoint on getjobready-ai-proxy)
-    const generateUrl = AI_ROUTER_BASE_URL.endsWith('/generate')
-      ? AI_ROUTER_BASE_URL
-      : `${AI_ROUTER_BASE_URL}/generate`;
-    const genResponse = await fetch(generateUrl, {
+// Leads are never pruned by a storage cap: this file is the lead inbox
+// and its retention is an owner decision. Analytics (below) is capped,
+// because it is unauthenticated append traffic sharing this disk.
+async function storeLeadLocal(lead: Record<string, string>) { await appendJsonl(LEAD_STORE_PATH, DATA_DIR, { id: crypto.randomUUID(), receivedAt: new Date().toISOString(), ...lead }); }
+async function callAiRouter(system: string, user: string, clientSignal: AbortSignal) {
+  // Per-call deadline, plus immediate cancellation when the visitor
+  // disconnects: without the disconnect half, a closed tab left this
+  // (and then the Gemini fallback) running to timeout, burning AI quota
+  // on a reply nobody would read.
+  const signal = signalWithDeadline(clientSignal, AI_ROUTER_TIMEOUT_MS);
+  // Primary: Cloudflare Worker POST /generate endpoint (the live endpoint on getjobready-ai-proxy)
+  const generateUrl = AI_ROUTER_BASE_URL.endsWith('/generate')
+    ? AI_ROUTER_BASE_URL
+    : `${AI_ROUTER_BASE_URL}/generate`;
+  const genResponse = await fetch(generateUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(process.env.AI_ROUTER_API_KEY ? { Authorization: `Bearer ${process.env.AI_ROUTER_API_KEY}` } : {})
+    },
+    body: JSON.stringify({
+      prompt: `System: ${system}\n\nFounder request: ${user}`
+    }),
+    signal
+  });
+  if (genResponse.ok) {
+    // Bounded read + strict extraction: the router is external input,
+    // so its body cannot stream unbounded into memory and a non-string
+    // reply must fall through to the next fallback, not render as
+    // "[object Object]". Multi-part replies are joined, not truncated.
+    const raw = await readTextCapped(genResponse.body, 262_144);
+    const reply = raw ? extractAiReplyText(JSON.parse(raw)) : null;
+    if (reply) return capReply(reply);
+  } else if (genResponse.status === 404 && !AI_ROUTER_BASE_URL.includes('getjobready-ai-proxy')) {
+    // Only fall back to OpenAI-compatible route for custom routers that expose /v1/chat/completions
+    const response = await fetch(`${AI_ROUTER_BASE_URL}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(process.env.AI_ROUTER_API_KEY ? { Authorization: `Bearer ${process.env.AI_ROUTER_API_KEY}` } : {})
       },
       body: JSON.stringify({
-        prompt: `System: ${system}\n\nFounder request: ${user}`
+        model: AI_ROUTER_MODEL,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+        temperature: 0.2
       }),
-      signal: controller.signal
+      signal
     });
-    if (genResponse.ok) {
-      // Bounded read + strict extraction: the router is external input,
-      // so its body cannot stream unbounded into memory and a non-string
-      // reply must fall through to the next fallback, not render as
-      // "[object Object]". Multi-part replies are joined, not truncated.
-      const raw = await readTextCapped(genResponse.body, 262_144);
+    if (response.ok) {
+      const raw = await readTextCapped(response.body, 262_144);
       const reply = raw ? extractAiReplyText(JSON.parse(raw)) : null;
       if (reply) return capReply(reply);
-    } else if (genResponse.status === 404 && !AI_ROUTER_BASE_URL.includes('getjobready-ai-proxy')) {
-      // Only fall back to OpenAI-compatible route for custom routers that expose /v1/chat/completions
-      const response = await fetch(`${AI_ROUTER_BASE_URL}/v1/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(process.env.AI_ROUTER_API_KEY ? { Authorization: `Bearer ${process.env.AI_ROUTER_API_KEY}` } : {})
-        },
-        body: JSON.stringify({
-          model: AI_ROUTER_MODEL,
-          messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-          temperature: 0.2
-        }),
-        signal: controller.signal
-      });
-      if (response.ok) {
-        const raw = await readTextCapped(response.body, 262_144);
-        const reply = raw ? extractAiReplyText(JSON.parse(raw)) : null;
-        if (reply) return capReply(reply);
-      }
     }
-
-    throw new Error(`AI router unavailable (HTTP ${genResponse.status})`);
-  } finally {
-    clearTimeout(timeout);
   }
+
+  throw new Error(`AI router unavailable (HTTP ${genResponse.status})`);
 }
 
 async function startServer() {
@@ -204,7 +205,7 @@ async function startServer() {
     return `### Suggested approach (${channelLabel})\n\n1. **Clarify the situation:** Capture the role, team members involved, timeline, and desired outcome.\n2. **Separate execution from judgement:** Let AI draft the checklist, message, or summary while sensitive people decisions go to your Fractional CHRO.\n3. **Close the loop:** Confirm owner and next check-in date inside your team workspace.\n\n### Next actions\n1. Share the key constraints (deadline, budget, or sensitivity) with your CHRO.\n2. Draft the communication or checklist for human review before sending.\n3. Set a follow-up trigger so nothing slips past the week.`;
   };
 
-  app.post('/api/analytics/events', async (req, res) => { if (rateLimited(req, 'analytics', ANALYTICS_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many analytics events' }); const event = cleanText(req.body?.event, 40); const allowed = new Set(['page_view', 'cta_click', 'ai_prompt', 'calculator_interaction', 'demo_interaction']); if (!allowed.has(event)) return res.status(400).json({ error: 'Unsupported analytics event' }); try { await appendJsonl(ANALYTICS_STORE_PATH, { timestamp: new Date().toISOString(), event, label: cleanSingleLine(req.body?.label, 120), path: sanitizeAnalyticsPath(req.body?.path), session: hash(cleanText(req.body?.sessionId, 120) || `${req.ip}:${req.headers['user-agent'] || ''}`), referrer: safeReferrer(req.body?.referrer), ip: hash(req.ip || 'unknown') }); return res.status(204).end(); } catch (error) { console.error('Analytics storage error:', error); return res.status(204).end(); } });
+  app.post('/api/analytics/events', async (req, res) => { if (rateLimited(req, 'analytics', ANALYTICS_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many analytics events' }); const event = cleanText(req.body?.event, 40); const allowed = new Set(['page_view', 'cta_click', 'ai_prompt', 'calculator_interaction', 'demo_interaction']); if (!allowed.has(event)) return res.status(400).json({ error: 'Unsupported analytics event' }); try { await appendJsonlBounded(ANALYTICS_STORE_PATH, DATA_DIR, { timestamp: new Date().toISOString(), event, label: cleanSingleLine(req.body?.label, 120), path: sanitizeAnalyticsPath(req.body?.path), session: hash(cleanText(req.body?.sessionId, 120) || `${req.ip}:${req.headers['user-agent'] || ''}`), referrer: safeReferrer(req.body?.referrer), ip: hash(req.ip || 'unknown') }, { maxBytes: ANALYTICS_MAX_BYTES, keepBytes: ANALYTICS_KEEP_BYTES }); return res.status(204).end(); } catch (error) { console.error('Analytics storage error:', error); return res.status(204).end(); } });
 
   app.post('/api/admin/login', (req, res) => {
     if (!ADMIN_PASSWORD || !ADMIN_SESSION_SECRET) return res.status(503).json({ error: 'Admin access is not configured. Set ADMIN_PASSWORD and ADMIN_SESSION_SECRET in the production environment.' });
@@ -228,7 +229,7 @@ async function startServer() {
     return res.json({ ok: true });
   });
   app.post('/api/admin/logout', (_req, res) => { res.setHeader('Set-Cookie', `hercules_admin=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`); res.status(204).end(); });
-  app.get('/api/admin/overview', requireAdmin, async (_req, res) => { const [events, leads] = await Promise.all([readJsonl<any>(ANALYTICS_STORE_PATH), readJsonl<any>(LEAD_STORE_PATH)]); const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000; const recentEvents = events.filter((item) => Date.parse(item.timestamp) >= cutoff); const visits = recentEvents.filter((item) => item.event === 'page_view'); const unique = new Set(visits.map((item) => item.session)); const clicks = recentEvents.filter((item) => item.event === 'cta_click'); const ai = recentEvents.filter((item) => item.event === 'ai_prompt'); const calc = recentEvents.filter((item) => item.event === 'calculator_interaction'); const demo = recentEvents.filter((item) => item.event === 'demo_interaction'); const recentLeads = leads.filter((item) => Date.parse(item.receivedAt) >= cutoff).sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt)).slice(0, 100); const pageCounts = new Map<string, number>(); visits.forEach((item) => pageCounts.set(item.path, (pageCounts.get(item.path) || 0) + 1)); const actionCounts = new Map<string, number>(); clicks.forEach((item) => { const label = item.label || 'Untitled action'; actionCounts.set(label, (actionCounts.get(label) || 0) + 1); }); return res.json({ configured: Boolean(ADMIN_PASSWORD), metrics: { visits: visits.length, uniqueVisitors: unique.size, ctaClicks: clicks.length, aiRequests: ai.length, calculatorInteractions: calc.length, demoInteractions: demo.length, leads: recentLeads.length }, topPages: [...pageCounts.entries()].map(([path, count]) => ({ path, visits: count })).sort((a, b) => b.visits - a.visits).slice(0, 8), topActions: [...actionCounts.entries()].map(([label, count]) => ({ label, clicks: count })).sort((a, b) => b.clicks - a.clicks).slice(0, 10), leads: recentLeads }); });
+  app.get('/api/admin/overview', requireAdmin, async (_req, res) => { const [events, leads] = await Promise.all([readJsonlTail<any>(ANALYTICS_STORE_PATH), readJsonlTail<any>(LEAD_STORE_PATH)]); const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000; const recentEvents = events.filter((item) => Date.parse(item.timestamp) >= cutoff); const visits = recentEvents.filter((item) => item.event === 'page_view'); const unique = new Set(visits.map((item) => item.session)); const clicks = recentEvents.filter((item) => item.event === 'cta_click'); const ai = recentEvents.filter((item) => item.event === 'ai_prompt'); const calc = recentEvents.filter((item) => item.event === 'calculator_interaction'); const demo = recentEvents.filter((item) => item.event === 'demo_interaction'); const recentLeads = leads.filter((item) => Date.parse(item.receivedAt) >= cutoff).sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt)).slice(0, 100); const pageCounts = new Map<string, number>(); visits.forEach((item) => pageCounts.set(item.path, (pageCounts.get(item.path) || 0) + 1)); const actionCounts = new Map<string, number>(); clicks.forEach((item) => { const label = item.label || 'Untitled action'; actionCounts.set(label, (actionCounts.get(label) || 0) + 1); }); return res.json({ configured: Boolean(ADMIN_PASSWORD), metrics: { visits: visits.length, uniqueVisitors: unique.size, ctaClicks: clicks.length, aiRequests: ai.length, calculatorInteractions: calc.length, demoInteractions: demo.length, leads: recentLeads.length }, topPages: [...pageCounts.entries()].map(([path, count]) => ({ path, visits: count })).sort((a, b) => b.visits - a.visits).slice(0, 8), topActions: [...actionCounts.entries()].map(([label, count]) => ({ label, clicks: count })).sort((a, b) => b.clicks - a.clicks).slice(0, 10), leads: recentLeads }); });
 
   app.post('/api/concierge', async (req, res) => {
     // Validate before the rate limiter: empty/type-confused requests used
@@ -242,6 +243,7 @@ async function startServer() {
     // previously forwarded verbatim (injection / prompt-cost surface).
     const context = sanitizeConciergeContext(req.body?.context);
     const channel = context.channel;
+    const disconnect = createClientDisconnectSignal(res);
     const suggestions = [
       'Prepare this for my Fractional CHRO',
       'Turn this into an onboarding workflow',
@@ -251,29 +253,35 @@ async function startServer() {
       const systemPrompt = `You are Hercules, the AI workforce supporting a Fractional CHRO for founders and CEOs. The Fractional CHRO owns judgement, strategy and sensitive decisions; you prepare, execute, follow up and surface what needs human attention. Be practical, concise and founder-friendly. Format for ${channel}. Do not present Hercules as a compliance-only product. When legal or employment-law issues arise, flag that jurisdiction-specific professional advice may be required. End with 3 useful next actions.`;
       const prompt = `Founder context: ${JSON.stringify(context)}\nFounder question: ${message}`;
       try {
-        const reply = await callAiRouter(systemPrompt, prompt);
+        const reply = await callAiRouter(systemPrompt, prompt, disconnect.signal);
         return res.json({ reply, fallback: false, suggestions });
       } catch (routerError) {
+        // Visitor gone: do not start (or pay for) the Gemini fallback.
+        if (disconnect.signal.aborted) throw routerError;
         console.warn('AI router unavailable, trying direct Gemini fallback:', routerError);
         const ai = getAiClient();
         if (ai) {
-          // Same deadline as the router call: without it a hung Gemini
-          // request hung the visitor's demo indefinitely (the client has
-          // no deadline of its own), and an empty reply was dressed up
-          // as a successful AI answer instead of using the fallback.
-          const response = await ai.models.generateContent({ model: AI_ROUTER_MODEL, contents: `${systemPrompt}\n\n${prompt}`, config: { abortSignal: AbortSignal.timeout(AI_ROUTER_TIMEOUT_MS) } });
+          // Same per-call deadline as the router, and the same client-
+          // disconnect cancellation; an empty reply must not be dressed
+          // up as a successful AI answer instead of using the fallback.
+          const response = await ai.models.generateContent({ model: AI_ROUTER_MODEL, contents: `${systemPrompt}\n\n${prompt}`, config: { abortSignal: signalWithDeadline(disconnect.signal, AI_ROUTER_TIMEOUT_MS) } });
           if (!response.text?.trim()) throw new Error('Gemini fallback returned no text');
           return res.json({ reply: capReply(response.text), fallback: false, suggestions });
         }
         throw routerError;
       }
     } catch (error) {
+      // Nobody is waiting for the fallback reply; skip building/sending it
+      // and do not log a routine disconnect as an AI error.
+      if (disconnect.signal.aborted) return;
       console.error('Hercules AI Error:', error);
       return res.json({
         reply: buildFallbackReply(message, channel),
         fallback: true,
         suggestions,
       });
+    } finally {
+      disconnect.dispose();
     }
   });
 
