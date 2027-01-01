@@ -473,3 +473,50 @@ export async function readTextCapped(
     reader.releaseLock();
   }
 }
+
+/** The slice of an Express/Node response the disconnect watcher needs. */
+export interface ResponseCloseSource {
+  writableFinished: boolean;
+  once(event: 'close', listener: () => void): unknown;
+  off(event: 'close', listener: () => void): unknown;
+}
+
+/**
+ * Signal that aborts when the visitor disconnects before the response
+ * completes, so expensive upstream work (the AI concierge) stops instead
+ * of running to its timeout for nobody — burning provider quota after
+ * the tab closed. Listen on the RESPONSE, not the request: since Node 16
+ * `req` 'close' fires when the request body has been read, which for a
+ * POST is immediately, while `res` 'close' means the response completed
+ * OR its connection was terminated prematurely; `writableFinished`
+ * (true only once the reply has been flushed) tells the two apart, so a
+ * normal completion never aborts. Call `dispose()` when the handler is
+ * done so no listener outlives the request.
+ */
+export function createClientDisconnectSignal(res: ResponseCloseSource): {
+  signal: AbortSignal;
+  dispose: () => void;
+} {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableFinished) controller.abort(new Error('Client disconnected'));
+  };
+  res.once('close', onClose);
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      res.off('close', onClose);
+    },
+  };
+}
+
+/**
+ * One signal that aborts on whichever comes first: the caller's signal
+ * (e.g. client disconnect) or a fresh per-call deadline. Each provider
+ * attempt keeps its own full timeout, as before — disconnect is the only
+ * new cancellation source. `AbortSignal.any` needs Node >=20.3; this app
+ * requires >=22.12 (see package.json engines).
+ */
+export function signalWithDeadline(signal: AbortSignal, timeoutMs: number): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+}

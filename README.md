@@ -16,7 +16,10 @@ Production site: <https://herculeshr.online/>
 - Lead capture always records to a private local JSONL inbox under
   `data/` (git-ignored, mode-restricted; this feeds `/admin`), with an
   optional webhook as an additional delivery channel
-- First-party analytics events stored locally; IPs/session ids are hashed
+- First-party analytics events stored locally; IPs/session ids are hashed.
+  The analytics file is size-capped (oldest events pruned past 20 MB; the
+  dashboard only shows the last 30 days) so unauthenticated event traffic
+  cannot fill the disk the lead inbox shares. Leads are never auto-pruned.
 
 ## Run locally
 
@@ -66,7 +69,7 @@ Never commit real values. `.env*` is git-ignored except `.env.example`.
 | Route | Notes |
 | --- | --- |
 | `GET /api/health` | AI router / fallback / lead-capture / admin status. Always HTTP 200 while the app serves: an AI outage reports `status: "degraded"` (site, leads and the deterministic concierge fallback keep working), never 503. |
-| `POST /api/concierge` | AI HR assistant. Rate-limited per IP. |
+| `POST /api/concierge` | AI HR assistant. Rate-limited per IP. If the visitor disconnects mid-request, the upstream AI call is cancelled instead of running to its timeout, and the website demo bounds its own wait so a stalled connection cannot spin forever. |
 | `POST /api/leads` | Lead capture. Rate-limited per IP, plus a honeypot field and a minimum fill-time trap checked server-side (filled honeypot = fake success, nothing stored; too-fast submit = recoverable retry message). Submissions are idempotent: an identical lead retried within 10 minutes returns the original delivery (`duplicate: true`) without a second inbox entry or webhook, and the website forms give up after 15s with a safe-retry message instead of spinning forever. If spam still gets through, add a server-verified challenge such as Cloudflare Turnstile (needs site/secret keys and CSP allowances for challenges.cloudflare.com). |
 | `POST /api/analytics/events` | First-party analytics. Rate-limited per IP. |
 | `POST /api/admin/login` | Admin sign-in. Failed attempts are throttled per IP (5 failures / 15 min → HTTP 429 with `Retry-After`); a successful sign-in clears the counter. |
