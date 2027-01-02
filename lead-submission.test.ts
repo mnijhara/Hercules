@@ -32,3 +32,17 @@ test('submitLead gives up at the deadline with a retry message', async () => {
     });
   await assert.rejects(submitLead({}, 'fallback', 20, hanging), /press send again/);
 });
+
+test('submitLead turns a 429 into the exact wait from Retry-After', async () => {
+  const limited = async () => new Response(
+    JSON.stringify({ error: 'Too many submissions. Please try again later.', retryAfterSeconds: 42 }),
+    { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '17' } },
+  );
+  // Header wins over the body mirror; the vague tail is replaced.
+  await assert.rejects(submitLead({}, 'fallback', 1000, limited), /Too many submissions\. Please try again in about 17 seconds\./);
+  // No header: body value is used; a bogus huge value is clamped.
+  await assert.rejects(
+    submitLead({}, 'fallback', 1000, async () => jsonResponse(429, { error: 'Too many submissions.', retryAfterSeconds: 999_999 })),
+    /about 60 minutes/,
+  );
+});

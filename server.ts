@@ -1,4 +1,5 @@
 import express from 'express';
+import { createServer } from 'http';
 import path from 'path';
 import { promises as fs, existsSync } from 'fs';
 import crypto from 'crypto';
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import { createAdminLoginGuard, passwordMatches } from './admin-login-guard.ts';
-import { capReply, checkLeadSpamSignals, cleanSingleLine, createProbeCache, createRateLimiter, createLeadSubmissionGate, isAllowedApiOrigin, leadDedupeKey, isPrivatePath, parsePort, parseTimeoutMs, resolveAppRoot, resolveStaticDir, isValidLeadEmail, resolveHealth, resolveSpaRoute, sanitizeAnalyticsPath, sanitizeConciergeContext, extractAiReplyText, readTextCapped, createClientDisconnectSignal, signalWithDeadline } from './http-guards.ts';
+import { capReply, checkLeadSpamSignals, cleanSingleLine, createProbeCache, createRateLimiter, createLeadSubmissionGate, isAllowedApiOrigin, leadDedupeKey, isPrivatePath, parsePort, parseTimeoutMs, resolveAppRoot, resolveStaticDir, isValidLeadEmail, resolveHealth, resolveSpaRoute, allowedApiMethods, allowedSiteMethods, isApiPath, requiresJsonBody, isJsonMediaType, sanitizeAnalyticsPath, sanitizeConciergeContext, extractAiReplyText, readTextCapped, discardResponseBody, createClientDisconnectSignal, createGracefulShutdown, signalWithDeadline, buildAdminSessionCookie, readAdminSessionCookie, SERVER_REQUEST_TIMEOUTS, SERVER_CONNECTION_LIMITS, PERMISSIONS_POLICY, CONTENT_SECURITY_POLICY, ORIGIN_AGENT_CLUSTER, PERMITTED_CROSS_DOMAIN_POLICIES, XSS_PROTECTION, DOWNLOAD_OPTIONS, cacheControlForAsset, cacheControlForErrorStatus, DYNAMIC_RESPONSE_ETAG, QUERY_PARSER, JSON_BODY_INFLATE } from './http-guards.ts';
 import { ANALYTICS_KEEP_BYTES, ANALYTICS_MAX_BYTES, appendJsonl, appendJsonlBounded, readJsonlTail } from './jsonl-store.ts';
 
 // Resolve everything from this file's location, never process.cwd(): a
@@ -51,19 +52,27 @@ const leadGate = createLeadSubmissionGate();
 const probeAiRouter = createProbeCache(30_000, async (): Promise<string> => {
   try {
     const response = await fetch(`${AI_ROUTER_BASE_URL}/health`, { headers: { ...(process.env.AI_ROUTER_API_KEY ? { Authorization: `Bearer ${process.env.AI_ROUTER_API_KEY}` } : {}) }, signal: AbortSignal.timeout(5000) });
+    // Status only: cancel the unread body so undici frees the socket
+    // now instead of at GC/abort-deadline (see discardResponseBody).
+    await discardResponseBody(response.body);
     return response.ok ? 'ok' : `http_${response.status}`;
   } catch {
     return 'unreachable';
   }
 });
 
-function rateLimited(req: express.Request, bucket: string, limit: number) { return rateLimiter.check(`${bucket}:${req.ip || 'unknown'}`, limit); }
+// Returns 0 when allowed, else the seconds until the window resets.
+// Every 429 carries that as Retry-After (delay-seconds) plus a
+// retryAfterSeconds body field, so visitors and API clients alike get
+// an exact wait instead of "try again shortly" guesswork.
+function rateLimitRetryAfter(req: express.Request, bucket: string, limit: number) { const result = rateLimiter.checkWithRetry(`${bucket}:${req.ip || 'unknown'}`, limit); return result.limited ? result.retryAfterSeconds : 0; }
+function tooManyRequests(res: express.Response, retryAfterSeconds: number, error: string) { res.setHeader('Retry-After', String(retryAfterSeconds)); return res.status(429).json({ error, retryAfterSeconds }); }
 function cleanText(value: unknown, maxLength: number) { return typeof value === 'string' ? value.trim().slice(0, maxLength) : ''; }
 function hash(value: string) { return crypto.createHash('sha256').update(`${ANALYTICS_SALT}:${value}`).digest('hex').slice(0, 24); }
 function safeReferrer(value: unknown) { try { return value ? new URL(String(value)).origin.slice(0, 160) : ''; } catch { return ''; } }
 
 function signAdminSession(timestamp: string) { return crypto.createHmac('sha256', ADMIN_SESSION_SECRET || '').update(timestamp).digest('hex'); }
-function adminSessionValid(req: express.Request) { if (!ADMIN_PASSWORD || !ADMIN_SESSION_SECRET) return false; const raw = req.headers.cookie?.split(';').map((item) => item.trim()).find((item) => item.startsWith('hercules_admin='))?.slice('hercules_admin='.length); if (!raw) return false; const [timestamp, signature] = raw.split('.'); const issuedAt = Number(timestamp); if (!timestamp || !signature || !Number.isFinite(issuedAt) || issuedAt > Date.now() || Date.now() - issuedAt > 8 * 60 * 60 * 1000) return false; const expected = signAdminSession(timestamp); try { return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected)); } catch { return false; } }
+function adminSessionValid(req: express.Request) { if (!ADMIN_PASSWORD || !ADMIN_SESSION_SECRET) return false; const raw = readAdminSessionCookie(req.headers.cookie, process.env.NODE_ENV === 'production'); if (!raw) return false; const [timestamp, signature] = raw.split('.'); const issuedAt = Number(timestamp); if (!timestamp || !signature || !Number.isFinite(issuedAt) || issuedAt > Date.now() || Date.now() - issuedAt > 8 * 60 * 60 * 1000) return false; const expected = signAdminSession(timestamp); try { return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected)); } catch { return false; } }
 function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) { if (!adminSessionValid(req)) return res.status(401).json({ error: ADMIN_PASSWORD ? 'Admin authentication required' : 'Admin access is not configured' }); next(); }
 
 // Leads are never pruned by a storage cap: this file is the lead inbox
@@ -100,6 +109,7 @@ async function callAiRouter(system: string, user: string, clientSignal: AbortSig
     const reply = raw ? extractAiReplyText(JSON.parse(raw)) : null;
     if (reply) return capReply(reply);
   } else if (genResponse.status === 404 && !AI_ROUTER_BASE_URL.includes('getjobready-ai-proxy')) {
+    await discardResponseBody(genResponse.body);
     // Only fall back to OpenAI-compatible route for custom routers that expose /v1/chat/completions
     const response = await fetch(`${AI_ROUTER_BASE_URL}/v1/chat/completions`, {
       method: 'POST',
@@ -118,32 +128,73 @@ async function callAiRouter(system: string, user: string, clientSignal: AbortSig
       const raw = await readTextCapped(response.body, 262_144);
       const reply = raw ? extractAiReplyText(JSON.parse(raw)) : null;
       if (reply) return capReply(reply);
+    } else {
+      await discardResponseBody(response.body);
     }
+  } else {
+    // Router error reply: only the status is used (below), so release
+    // its body before the Gemini fallback needs the pool.
+    await discardResponseBody(genResponse.body);
   }
 
   throw new Error(`AI router unavailable (HTTP ${genResponse.status})`);
 }
 
 async function startServer() {
-  const app = express(); const PORT = parsePort(process.env.PORT); await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 }).catch(() => undefined); app.set('trust proxy', TRUST_PROXY); app.disable('x-powered-by');
+  const app = express(); const PORT = parsePort(process.env.PORT);
+  // Assigned once the HTTP server exists (below); the header middleware
+  // reads it per request, so requests arriving on a reused keep-alive
+  // socket during shutdown can be told to close after their response.
+  let gracefulShutdown: ReturnType<typeof createGracefulShutdown> | null = null; await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 }).catch(() => undefined); app.set('trust proxy', TRUST_PROXY); app.disable('x-powered-by');
+  // Dynamic bodies are all no-store, so no ETag validator on them
+  // (see DYNAMIC_RESPONSE_ETAG in http-guards); static files and
+  // sendFile keep their own size/mtime ETags for revalidation.
+  app.set('etag', DYNAMIC_RESPONSE_ETAG);
+  // No route reads req.query, so query strings are not parsed at all
+  // (see QUERY_PARSER in http-guards); they stay in the browser URL.
+  app.set('query parser', QUERY_PARSER);
   // Helmet-style header set, hand-rolled to avoid a new dependency.
   // COOP same-origin: no OAuth/payment popups need window.opener access.
   // CORP same-site: apex/www may load assets, other sites may not embed
   // them (social scrapers fetch server-side and are unaffected). COEP is
   // deliberately omitted: require-corp would block the Google Fonts and
   // GitHub-hosted demo video, which send no CORP opt-in.
-  app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin'); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()'); res.setHeader('Cross-Origin-Opener-Policy', 'same-origin'); res.setHeader('Cross-Origin-Resource-Policy', 'same-site'); res.setHeader('X-DNS-Prefetch-Control', 'off'); if (process.env.NODE_ENV === 'production') { res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains'); res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; img-src 'self' data:; media-src 'self' blob: https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'"); } next(); });
-  app.use(express.json({ limit: '32kb' }));
+  app.use((_req, res, next) => { if (gracefulShutdown?.isShuttingDown()) res.setHeader('Connection', 'close'); res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin'); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Permissions-Policy', PERMISSIONS_POLICY); res.setHeader('Cross-Origin-Opener-Policy', 'same-origin'); res.setHeader('Cross-Origin-Resource-Policy', 'same-site'); res.setHeader('X-DNS-Prefetch-Control', 'off'); res.setHeader('Origin-Agent-Cluster', ORIGIN_AGENT_CLUSTER); res.setHeader('X-Permitted-Cross-Domain-Policies', PERMITTED_CROSS_DOMAIN_POLICIES); res.setHeader('X-XSS-Protection', XSS_PROTECTION); res.setHeader('X-Download-Options', DOWNLOAD_OPTIONS); if (process.env.NODE_ENV === 'production') { res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains'); res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY); } next(); });
+  // API responses are never stored by any cache (OWASP REST guidance:
+  // Cache-Control: no-store on browser-reachable APIs). Registered
+  // before the body parser so parser failures (malformed/oversized/
+  // wrong-charset JSON) carry it too, not just routed responses.
+  app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+  // Read-only site documents answer wrong methods with 405 + Allow
+  // (OPTIONS gets the same Allow list as a 204 discovery answer),
+  // instead of Express's default HTML 404. Registered before the body
+  // parser so a rejected method's body is never parsed; API paths are
+  // not site routes, so their precise 405 handling below is untouched.
+  app.use((req, res, next) => {
+    const allowed = allowedSiteMethods(req.path);
+    if (!allowed) return next();
+    if (req.method === 'OPTIONS') { res.setHeader('Allow', allowed.join(', ')); req.resume(); return res.status(204).end(); }
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.setHeader('Allow', allowed.join(', ')); res.setHeader('Cache-Control', cacheControlForErrorStatus(405)!); req.resume(); return res.status(405).type('text/plain').send('Method not allowed'); }
+    return next();
+  });
+  // No client compresses its JSON body, so compressed bodies are
+  // rejected (415 below) instead of inflated (see JSON_BODY_INFLATE).
+  app.use(express.json({ limit: '32kb', inflate: JSON_BODY_INFLATE }));
   // Body-parser failures (malformed/oversized JSON) must answer API clients
   // with JSON, not Express's default HTML error page.
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
     const status = Number(err?.status ?? err?.statusCode);
-    if (req.path.startsWith('/api/') && (err?.type === 'entity.parse.failed' || err?.type === 'entity.too.large' || status === 400 || status === 413)) {
+    if (isApiPath(req.path) && (err?.type === 'charset.unsupported' || err?.type === 'encoding.unsupported')) {
+      // Body-parser's own 415s (unsupported charset/content-encoding)
+      // used to fall through to Express's HTML error page.
+      res.setHeader('Accept-Post', 'application/json');
+      return res.status(415).json({ error: 'Request body must be sent as application/json' });
+    }
+    if (isApiPath(req.path) && (err?.type === 'entity.parse.failed' || err?.type === 'entity.too.large' || status === 400 || status === 413)) {
       return res.status(status === 413 ? 413 : 400).json({ error: status === 413 ? 'Request body too large' : 'Request body must be valid JSON' });
     }
     return next(err);
   });
-  app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   // Cross-site POST guard: other sites cannot drive a visitor's browser
   // to spam leads, burn AI quota, pollute analytics, or hit admin
   // login/logout. No-Origin clients (curl/monitors) pass, rate-limited.
@@ -154,11 +205,28 @@ async function startServer() {
     }
     return next();
   });
+  // JSON-body routes answer 415 for a body sent in another format
+  // instead of pretending the fields are missing (see http-guards);
+  // a non-JSON admin login must not burn a lockout attempt either.
+  // Accept-Post names the one accepted type so the client can fix the
+  // header without guessing. Runs after the cross-site guard, so a
+  // cross-site request still gets 403 first.
+  app.use('/api', (req, res, next) => {
+    const hasBody = req.headers['transfer-encoding'] !== undefined
+      || Number(req.headers['content-length'] || 0) > 0;
+    if (req.method === 'POST' && hasBody && requiresJsonBody(`${req.baseUrl}${req.path}`)
+      && !isJsonMediaType(req.headers['content-type'])) {
+      res.setHeader('Accept-Post', 'application/json');
+      req.resume(); // discard the unread body; the connection stays usable
+      return res.status(415).json({ error: 'Request body must be sent as application/json' });
+    }
+    return next();
+  });
   // dist/ is both the static root and the server bundle's home: never serve
   // the bundle (or its sourcemap, which embeds the full server source), nor
   // the private data/ inbox if a dist-only deploy puts it in the static root.
   app.use((req, res, next) => {
-    if (isPrivatePath(req.path)) return res.status(404).type('text/plain').send('Not found');
+    if (isPrivatePath(req.path)) { res.setHeader('Cache-Control', cacheControlForErrorStatus(404)!); return res.status(404).type('text/plain').send('Not found'); }
     return next();
   });
   // Canonical admin route: /admin/ used to render the marketing page
@@ -205,7 +273,7 @@ async function startServer() {
     return `### Suggested approach (${channelLabel})\n\n1. **Clarify the situation:** Capture the role, team members involved, timeline, and desired outcome.\n2. **Separate execution from judgement:** Let AI draft the checklist, message, or summary while sensitive people decisions go to your Fractional CHRO.\n3. **Close the loop:** Confirm owner and next check-in date inside your team workspace.\n\n### Next actions\n1. Share the key constraints (deadline, budget, or sensitivity) with your CHRO.\n2. Draft the communication or checklist for human review before sending.\n3. Set a follow-up trigger so nothing slips past the week.`;
   };
 
-  app.post('/api/analytics/events', async (req, res) => { if (rateLimited(req, 'analytics', ANALYTICS_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many analytics events' }); const event = cleanText(req.body?.event, 40); const allowed = new Set(['page_view', 'cta_click', 'ai_prompt', 'calculator_interaction', 'demo_interaction']); if (!allowed.has(event)) return res.status(400).json({ error: 'Unsupported analytics event' }); try { await appendJsonlBounded(ANALYTICS_STORE_PATH, DATA_DIR, { timestamp: new Date().toISOString(), event, label: cleanSingleLine(req.body?.label, 120), path: sanitizeAnalyticsPath(req.body?.path), session: hash(cleanText(req.body?.sessionId, 120) || `${req.ip}:${req.headers['user-agent'] || ''}`), referrer: safeReferrer(req.body?.referrer), ip: hash(req.ip || 'unknown') }, { maxBytes: ANALYTICS_MAX_BYTES, keepBytes: ANALYTICS_KEEP_BYTES }); return res.status(204).end(); } catch (error) { console.error('Analytics storage error:', error); return res.status(204).end(); } });
+  app.post('/api/analytics/events', async (req, res) => { const analyticsRetry = rateLimitRetryAfter(req, 'analytics', ANALYTICS_REQUESTS_PER_WINDOW); if (analyticsRetry) return tooManyRequests(res, analyticsRetry, 'Too many analytics events'); const event = cleanText(req.body?.event, 40); const allowed = new Set(['page_view', 'cta_click', 'ai_prompt', 'calculator_interaction', 'demo_interaction']); if (!allowed.has(event)) return res.status(400).json({ error: 'Unsupported analytics event' }); try { await appendJsonlBounded(ANALYTICS_STORE_PATH, DATA_DIR, { timestamp: new Date().toISOString(), event, label: cleanSingleLine(req.body?.label, 120), path: sanitizeAnalyticsPath(req.body?.path), session: hash(cleanText(req.body?.sessionId, 120) || `${req.ip}:${req.headers['user-agent'] || ''}`), referrer: safeReferrer(req.body?.referrer), ip: hash(req.ip || 'unknown') }, { maxBytes: ANALYTICS_MAX_BYTES, keepBytes: ANALYTICS_KEEP_BYTES }); return res.status(204).end(); } catch (error) { console.error('Analytics storage error:', error); return res.status(204).end(); } });
 
   app.post('/api/admin/login', (req, res) => {
     if (!ADMIN_PASSWORD || !ADMIN_SESSION_SECRET) return res.status(503).json({ error: 'Admin access is not configured. Set ADMIN_PASSWORD and ADMIN_SESSION_SECRET in the production environment.' });
@@ -214,8 +282,10 @@ async function startServer() {
     const clientKey = req.ip || 'unknown';
     const retryAfter = adminLoginGuard.retryAfterSeconds(clientKey);
     if (retryAfter > 0) {
-      res.setHeader('Retry-After', String(retryAfter));
-      return res.status(429).json({ error: 'Too many failed sign-in attempts. Please try again later.' });
+      // Same 429 contract as every other route (README): Retry-After
+      // header plus retryAfterSeconds body mirror, so the sign-in
+      // form can show the exact wait instead of "try again later".
+      return tooManyRequests(res, retryAfter, 'Too many failed sign-in attempts. Please try again later.');
     }
     const supplied = cleanText(req.body?.password, 200);
     if (!passwordMatches(supplied, ADMIN_PASSWORD)) {
@@ -225,10 +295,10 @@ async function startServer() {
     adminLoginGuard.clear(clientKey);
     const timestamp = String(Date.now());
     const value = `${timestamp}.${signAdminSession(timestamp)}`;
-    res.setHeader('Set-Cookie', `hercules_admin=${value}; Max-Age=28800; Path=/; HttpOnly; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
+    res.setHeader('Set-Cookie', buildAdminSessionCookie(value, process.env.NODE_ENV === 'production'));
     return res.json({ ok: true });
   });
-  app.post('/api/admin/logout', (_req, res) => { res.setHeader('Set-Cookie', `hercules_admin=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`); res.status(204).end(); });
+  app.post('/api/admin/logout', (_req, res) => { res.setHeader('Set-Cookie', buildAdminSessionCookie('', process.env.NODE_ENV === 'production', 0)); res.status(204).end(); });
   app.get('/api/admin/overview', requireAdmin, async (_req, res) => { const [events, leads] = await Promise.all([readJsonlTail<any>(ANALYTICS_STORE_PATH), readJsonlTail<any>(LEAD_STORE_PATH)]); const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000; const recentEvents = events.filter((item) => Date.parse(item.timestamp) >= cutoff); const visits = recentEvents.filter((item) => item.event === 'page_view'); const unique = new Set(visits.map((item) => item.session)); const clicks = recentEvents.filter((item) => item.event === 'cta_click'); const ai = recentEvents.filter((item) => item.event === 'ai_prompt'); const calc = recentEvents.filter((item) => item.event === 'calculator_interaction'); const demo = recentEvents.filter((item) => item.event === 'demo_interaction'); const recentLeads = leads.filter((item) => Date.parse(item.receivedAt) >= cutoff).sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt)).slice(0, 100); const pageCounts = new Map<string, number>(); visits.forEach((item) => pageCounts.set(item.path, (pageCounts.get(item.path) || 0) + 1)); const actionCounts = new Map<string, number>(); clicks.forEach((item) => { const label = item.label || 'Untitled action'; actionCounts.set(label, (actionCounts.get(label) || 0) + 1); }); return res.json({ configured: Boolean(ADMIN_PASSWORD), metrics: { visits: visits.length, uniqueVisitors: unique.size, ctaClicks: clicks.length, aiRequests: ai.length, calculatorInteractions: calc.length, demoInteractions: demo.length, leads: recentLeads.length }, topPages: [...pageCounts.entries()].map(([path, count]) => ({ path, visits: count })).sort((a, b) => b.visits - a.visits).slice(0, 8), topActions: [...actionCounts.entries()].map(([label, count]) => ({ label, clicks: count })).sort((a, b) => b.clicks - a.clicks).slice(0, 10), leads: recentLeads }); });
 
   app.post('/api/concierge', async (req, res) => {
@@ -237,7 +307,7 @@ async function startServer() {
     // visitor out of a real question for the rest of the window.
     const message = cleanText(req.body?.message, 4000);
     if (!message) return res.status(400).json({ error: 'Message string is required' });
-    if (rateLimited(req, 'ai', AI_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many AI requests. Please try again shortly.' });
+    const aiRetry = rateLimitRetryAfter(req, 'ai', AI_REQUESTS_PER_WINDOW); if (aiRetry) return tooManyRequests(res, aiRetry, 'Too many AI requests. Please try again shortly.');
     // Only allowlisted context fields reach the prompt: the channel is
     // interpolated into the system prompt, and arbitrary client JSON was
     // previously forwarded verbatim (injection / prompt-cost surface).
@@ -286,7 +356,7 @@ async function startServer() {
   });
 
   app.post('/api/leads', async (req, res) => {
-    if (rateLimited(req, 'lead', LEAD_REQUESTS_PER_WINDOW)) return res.status(429).json({ error: 'Too many submissions. Please try again later.' });
+    const leadRetry = rateLimitRetryAfter(req, 'lead', LEAD_REQUESTS_PER_WINDOW); if (leadRetry) return tooManyRequests(res, leadRetry, 'Too many submissions. Please try again later.');
     // Honeypot + time trap (see http-guards): a filled honeypot gets a
     // fake success and is neither stored nor webhooked, so bots cannot
     // learn which check caught them; a too-fast human (autofill) gets a
@@ -318,6 +388,7 @@ async function startServer() {
       if (LEAD_WEBHOOK_URL) {
         try {
           const response = await fetch(LEAD_WEBHOOK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lead), signal: AbortSignal.timeout(10000) });
+          await discardResponseBody(response.body);
           if (!response.ok) throw new Error(`Lead webhook returned ${response.status}`);
           return 'webhook';
         } catch (error) {
@@ -338,9 +409,26 @@ async function startServer() {
     return res.status(health.httpStatus).json({ status: health.status, name: 'Hercules Backend API', aiRouter, aiFallback: geminiFallback ? 'configured' : 'not_configured', concierge: health.concierge, leadCapture, admin: ADMIN_PASSWORD ? 'configured' : 'not_configured' });
   });
 
-  // Unknown API routes (or wrong methods) answer JSON 404 instead of
-  // falling through to the SPA shell with HTTP 200.
-  app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
+  // Unknown API routes answer JSON 404 instead of falling through to
+  // the SPA shell with HTTP 200. A real route hit with the wrong method
+  // is not unknown, though: RFC 9110 §15.5.6 wants 405 with an Allow
+  // header naming the supported methods, so a misconfigured client or
+  // monitor learns the fix from the response instead of chasing a
+  // phantom missing route.
+  app.use('/api', (req, res) => {
+    // req.path is mount-relative inside app.use('/api', ...), so the
+    // full route is baseUrl + path ('/api' + '/leads').
+    const allowed = allowedApiMethods(`${req.baseUrl}${req.path}`);
+    if (allowed) {
+      res.setHeader('Allow', allowed.join(', '));
+      // OPTIONS on a real route is a discovery request, not an error:
+      // answer it with the Allow list (no CORS headers are granted, so
+      // cross-origin browser calls remain blocked as before).
+      if (req.method === 'OPTIONS') return res.status(204).end();
+      return res.status(405).json({ error: 'Method not allowed', allowedMethods: allowed });
+    }
+    return res.status(404).json({ error: 'Not found' });
+  });
 
   const sendOgImage = (_req: express.Request, res: express.Response) => {
     const candidatePaths = [
@@ -354,7 +442,7 @@ async function startServer() {
       res.setHeader('Cache-Control', 'public, max-age=86400');
       return res.sendFile(imagePath);
     }
-    return res.status(404).type('text/plain').send('Image not found');
+    res.setHeader('Cache-Control', cacheControlForErrorStatus(404)!); return res.status(404).type('text/plain').send('Image not found');
   };
 
   app.get('/og-image.jpg', sendOgImage);
@@ -363,7 +451,16 @@ async function startServer() {
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
   } else {
-    app.use('/assets', express.static(path.join(STATIC_DIR, 'assets'), { maxAge: '1y', immutable: true }));
+    // Hashed bundles cache for a year immutable; fixed-name files that
+    // land here from public/ (the product-video poster) must not — see
+    // cacheControlForAsset. setHeaders overrides the mount defaults.
+    app.use('/assets', express.static(path.join(STATIC_DIR, 'assets'), {
+      maxAge: '1y',
+      immutable: true,
+      setHeaders: (res, filePath) => {
+        res.setHeader('Cache-Control', cacheControlForAsset(filePath));
+      },
+    }));
     app.use(express.static(STATIC_DIR, {
       maxAge: '1h',
       index: false,
@@ -377,6 +474,9 @@ async function startServer() {
       // Only / and /admin are real SPA routes. Unknown paths answer a real
       // 404 instead of the homepage with HTTP 200 (soft 404).
       if (resolveSpaRoute(req.path) === 'not-found') {
+        // 404 is heuristically cacheable: never let a cache store it
+        // (see cacheControlForErrorStatus in http-guards).
+        res.setHeader('Cache-Control', cacheControlForErrorStatus(404)!);
         if (/\.(jpe?g|png|gif|svg|ico|webp|mp4|webm|js|css|map|json|txt|woff2?)$/i.test(req.path)) {
           return res.status(404).type('text/plain').send('Not found');
         }
@@ -387,19 +487,37 @@ async function startServer() {
       return res.sendFile(path.join(STATIC_DIR, 'index.html'));
     });
   }
-  const server = app.listen(PORT, () => console.log(`Hercules server running on port ${PORT}`));
+  // Explicit http server (not app.listen) so the slow-client timeouts
+  // are createServer options: connectionsCheckingInterval is fixed
+  // once listening starts, and headersTimeout must not exceed
+  // requestTimeout. See SERVER_REQUEST_TIMEOUTS in http-guards.
+  const server = createServer({
+    headersTimeout: SERVER_REQUEST_TIMEOUTS.headersTimeoutMs,
+    requestTimeout: SERVER_REQUEST_TIMEOUTS.requestTimeoutMs,
+    connectionsCheckingInterval: SERVER_REQUEST_TIMEOUTS.connectionsCheckingIntervalMs,
+  }, app);
+  // Node's default is unlimited, so a busy pooled proxy socket would
+  // never be recycled (see SERVER_CONNECTION_LIMITS in http-guards).
+  // Set as a property: the pinned @types/node ServerOptions does not
+  // declare it as a createServer option yet.
+  server.maxRequestsPerSocket = SERVER_CONNECTION_LIMITS.maxRequestsPerSocket;
+  // Bound header-flood parsing work well inside Node's 2000 default;
+  // 100 is still several times a browser-plus-proxy request's shape
+  // (see SERVER_CONNECTION_LIMITS in http-guards).
+  server.maxHeadersCount = SERVER_CONNECTION_LIMITS.maxHeadersCount;
+  // Bound simultaneous sockets well inside the fd limit (Node's
+  // default is Infinity; see SERVER_CONNECTION_LIMITS in http-guards).
+  server.maxConnections = SERVER_CONNECTION_LIMITS.maxConnections;
+  server.listen(PORT, () => console.log(`Hercules server running on port ${PORT}`));
   // Hosts restart Node apps with SIGTERM (deploys, scaling): stop taking
   // new connections and let in-flight lead/AI requests finish instead of
   // dying mid-write. Force-exit if a connection hangs past the grace.
-  let shuttingDown = false;
-  const shutdown = (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log(`Received ${signal}, shutting down gracefully`);
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 10_000).unref();
-  };
-  process.once('SIGTERM', () => shutdown('SIGTERM'));
-  process.once('SIGINT', () => shutdown('SIGINT'));
+  // close() alone waits out the keep-alive timeout on sockets that go
+  // idle after their in-flight response finishes; the helper sweeps
+  // those until fully closed and force-closes at the 10s deadline
+  // (see createGracefulShutdown in http-guards).
+  gracefulShutdown = createGracefulShutdown(server);
+  process.once('SIGTERM', () => gracefulShutdown?.begin('SIGTERM'));
+  process.once('SIGINT', () => gracefulShutdown?.begin('SIGINT'));
 }
 startServer().catch((error) => { console.error('Failed to start Hercules:', error); process.exit(1); });

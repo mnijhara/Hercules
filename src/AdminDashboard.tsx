@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Download, Eye, LogIn, LogOut, MessageSquare, MousePointerClick, RefreshCw, Search, Users, UserRound } from 'lucide-react';
 import { emptyOverview, filterLeads, formatLeadDate, leadMailto, leadTel, leadsToCsv, normalizeOverview, type Overview } from '../admin-leads';
+import { parseRetryAfterSeconds, withRetryWait } from './retryAfter';
 
 export default function AdminDashboard() {
   const [password, setPassword] = useState('');
@@ -48,7 +49,15 @@ export default function AdminDashboard() {
     try {
       const response = await fetch('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
       const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body?.error || 'Incorrect admin password');
+      if (!response.ok) {
+        const message = body?.error || 'Incorrect admin password';
+        // A locked-out admin (5 failures / 15 min) gets the exact
+        // wait from Retry-After, like the visitor forms — guessing
+        // and retrying early only reads as a broken sign-in.
+        throw new Error(response.status === 429
+          ? withRetryWait(message, parseRetryAfterSeconds(response.headers.get('Retry-After'), body?.retryAfterSeconds))
+          : message);
+      }
       setPassword('');
       wasLoggedInRef.current = true;
       await load();

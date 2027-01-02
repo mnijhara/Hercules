@@ -71,3 +71,14 @@ test('signalWithDeadline aborts on the caller signal or the deadline, whichever 
   await new Promise((resolve) => byDeadline.addEventListener('abort', resolve, { once: true }));
   assert.equal(byDeadline.aborted, true);
 });
+
+test('askConcierge turns a 429 into the exact wait, and ignores garbage waits', async () => {
+  await assert.rejects(
+    askConcierge('hi', 'slack', 1000, async () => jsonResponse(429, { error: 'Too many AI requests. Please try again shortly.', retryAfterSeconds: 45 })),
+    /Too many AI requests\. Please try again in about 45 seconds\./,
+  );
+  await assert.rejects(
+    askConcierge('hi', 'slack', 1000, async () => jsonResponse(429, { error: 'Too many AI requests.', retryAfterSeconds: 'soon' })),
+    /^Error: Too many AI requests\.$/,
+  );
+});
