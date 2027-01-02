@@ -8,6 +8,8 @@
  * an identical retry (see http-guards.createRecentLeadDedupe), so
  * pressing send again never creates a second lead or webhook.
  */
+import { parseRetryAfterSeconds, withRetryWait } from './retryAfter.ts';
+
 export interface LeadSubmissionResult {
   delivery: 'webhook' | 'local_inbox';
   duplicate: boolean;
@@ -37,9 +39,13 @@ export async function submitLead(
       delivery?: unknown;
       duplicate?: unknown;
       error?: unknown;
+      retryAfterSeconds?: unknown;
     };
     if (!response.ok) {
-      serverError = new Error(typeof data.error === 'string' && data.error ? data.error : fallbackMessage);
+      const message = typeof data.error === 'string' && data.error ? data.error : fallbackMessage;
+      serverError = new Error(response.status === 429
+        ? withRetryWait(message, parseRetryAfterSeconds(response.headers.get('Retry-After'), data.retryAfterSeconds))
+        : message);
       throw serverError;
     }
     return {

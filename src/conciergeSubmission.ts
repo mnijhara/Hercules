@@ -10,6 +10,8 @@
  * arrives first, and aborting here, which also cancels the upstream AI
  * call server-side, only bounds a truly stalled connection.
  */
+import { parseRetryAfterSeconds, withRetryWait } from './retryAfter.ts';
+
 export interface ConciergeResult {
   reply: string;
   fallback: boolean;
@@ -41,13 +43,16 @@ export async function askConcierge(
       fallback?: unknown;
       suggestions?: unknown;
       error?: unknown;
+      retryAfterSeconds?: unknown;
     };
     if (!response.ok) {
-      serverError = new Error(
+      const message =
         typeof data.error === 'string' && data.error
           ? data.error
-          : 'Hercules AI is temporarily unavailable.',
-      );
+          : 'Hercules AI is temporarily unavailable.';
+      serverError = new Error(response.status === 429
+        ? withRetryWait(message, parseRetryAfterSeconds(response.headers.get('Retry-After'), data.retryAfterSeconds))
+        : message);
       throw serverError;
     }
     return {
